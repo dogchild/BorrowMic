@@ -22,10 +22,11 @@ type Config struct {
 	ProbeAt             string `json:"ProbeAt"`
 	LastSerial          string `json:"LastSerial"`
 	LastMode            string `json:"LastMode"`
+	ClipboardSync       bool   `json:"ClipboardSync"`
 }
 
 func Default() *Config {
-	return &Config{VirtualPair: "Steam"}
+	return &Config{VirtualPair: "Steam", ClipboardSync: true}
 }
 
 func Load(path string, con *console.Console) *Config {

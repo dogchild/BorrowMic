@@ -10,6 +10,7 @@ BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的�
 - 电脑端是纯 Go 单可执行文件 `BorrowMic.exe`（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗。
 - 支持 USB 有线 ADB 和局域网无线 ADB；复用本机已有的虚拟声卡（优先 `Steam Streaming Microphone`，其次 `VB-CABLE`），不安装驱动；两者都不存在时提示用户自行安装 VB-CABLE。
 - 运行时只临时切换默认录音（Capture），不修改系统默认播放（Render）；把 `scrcpy.exe` 的输出按应用路由到虚拟输出端，退出时恢复原默认录音。
+- 可选附带手机 ↔ 电脑纯文本剪贴板同步：默认随借麦自动启动，可用 `-Clipboard` 单独运行、`-NoClipboard` 或 `config.json` 的 `ClipboardSync=false` 关闭；仅在手机亮屏并解锁时双向可用，锁屏/息屏时两个方向均不支持。
 - 启动入口：直接运行 `BorrowMic.exe`；`启动无线ADB配对.cmd`、`恢复默认音频设备.cmd` 分别对应 `-Pair`、`-RestoreAudio`，脚本通过 `%~dp0` 定位同目录的 `BorrowMic.exe`。出错暂停 `-PauseOnError` 默认开启，显式 `-PauseOnError=false` 关闭（包括参数解析错误路径）。
 
 ## 技术栈与目录
@@ -24,10 +25,12 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 | `internal/console/` | 控制台 Unicode 输出（`WriteConsoleW`） |
 | `internal/win/` | 进程/端口查询、COM 辅助、Job Object、挂起创建子进程与逐行输出 |
 | `internal/audio/` | 音频端点发现、默认录音备份/切换/恢复、按应用输出路由、ffmpeg 回环探测 |
+| `internal/winclip/` | Windows 剪贴板纯文本读写与序列号轮询 |
+| `internal/clipbridge/` | 独立剪贴板 scrcpy-server 控制通道、剪贴板协议编解码与双向同步循环 |
 | `internal/adb/` | 专用 ADB server 生命周期、设备发现、mDNS、配对与重连身份校验 |
 | `internal/scrcpy/` | scrcpy 参数、启动、警告过滤、按应用路由轮询与退出码传递 |
 | `internal/session/` | `bin\session.lock` 原子抢锁、失效锁清理与会话识别 |
-| `internal/app/` | 主流程、`-Pair`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
+| `internal/app/` | 主流程、`-Clipboard`/`-Pair`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
 | `scripts/` | 发布打包脚本与 scrcpy 官方包版本/校验清单 |
 
 `scrcpy/` 是随仓库固定提供的上游 Windows x64 便携包，保持上游文件原样，升级时整体替换并同步 `scripts/scrcpy.lock.json`。运行/构建产物不纳入 Git：`BorrowMic.exe`、`bin/`、`config.json`、`dist/`。`build.ps1` 构建根目录 `BorrowMic.exe` 并恢复当前终端的 Go 环境变量；`scripts/package-release.ps1` 负责本地与 CI 共用的发布打包。
@@ -39,9 +42,10 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 3. 解析设备（Auto 优先 USB；无线依次尝试已有在线设备、`LastWirelessAddress`、mDNS），读取 `getprop` 并要求 Android SDK ≥30。
 4. 查找虚拟声卡，备份默认录音、切换 Capture 角色 0/1/2 并轮询回读校验。
 5. 以挂起方式启动 `scrcpy.exe`，纳入独立 Job Object 后恢复运行；按应用把输出路由到虚拟声卡；处理设备断线后的自动重连。
-6. 退出时恢复默认录音并校验，关闭 ADB server Job，释放会话锁。强关时由 Windows 内核关闭两个 Job 句柄完成清理。
+6. 主会话默认同时启动剪贴板 runner（`ClipboardSync && !-NoClipboard`）：复用同一 `scrcpy\scrcpy-server` 另起仅控制通道实例，独立设备 jar `/data/local/tmp/borrowmic-clipboard.jar`、独立 `adb reverse` 与独立 Job Object；scrcpy 断线重连后按新序列号重启剪贴板实例，剪贴板失败不影响采音。
+7. 退出时恢复默认录音并校验，关闭 ADB server Job，释放会话锁。强关时由 Windows 内核关闭两个 Job 句柄完成清理。
 
-`-Pair`、`-Status`、`-RestoreAudio`、`-Probe` 是独立分支，不启动主会话。`-Status` 必须保持只读；`-Probe` 会临时切换默认播放并恢复；`-RestoreAudio` 会清理失效锁并恢复音频。
+`-Pair`、`-Status`、`-RestoreAudio`、`-Probe` 是独立分支，不启动主会话；`-Clipboard` 是仅运行剪贴板同步的独立分支（占同一 `bin\session.lock`，不能与主会话并行）。`-Status` 必须保持只读并输出 `ClipboardSync`；`-Probe` 会临时切换默认播放并恢复；`-RestoreAudio` 会清理失效锁并恢复音频。
 
 ## 必须保持的约束
 
@@ -57,6 +61,9 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 - `bin\adb-server.json` 和 `config.json` 同样原子写入；`config.Load` 负责损坏备份，`-Status` 必须使用只读加载，不能生成 `.corrupt-*` 或修改文件。
 - `-Pair` 不重启/关闭 ADB server；配对地址输入使用空格分隔 IP 与端口，自动补全本机内网 IPv4 前缀；配对后只自动连接与配对地址同一 IP 的 mDNS 候选。
 - `-Status` 不抢锁、不改音频、不写文件；原本没有 15037 server 且无活动会话时，需清理查询临时拉起的 server；配置损坏、缺少 scrcpy/adb 或找不到虚拟声卡时退出码为 1。
+- 剪贴板同步复用 `scrcpy\scrcpy-server` 但不得复用主采音实例：控制通道 socket 与 `scrcpy.exe` 一对一；剪贴板实例必须仅控制通道（`video=false audio=false control=true clipboard_autosync=true`）、独立设备 jar、独立 `adb reverse` 与独立 Job Object，退出时清理临时 reverse 和设备 jar。
+- 剪贴板同步仅在手机亮屏并解锁时双向可用；不得引入需要手机 App/输入法/无障碍、root 或保持常亮的锁屏方案，不得把锁屏描述为可用；锁屏/息屏时不要打印误导性的“电脑 → 手机”成功日志（状态检测失败或字段缺失时默认保留日志）。
+- `config.json` 的 `ClipboardSync` 默认 `true`；`-NoClipboard` 与 `ClipboardSync=false` 只关闭本次剪贴板同步，`-Clipboard` 与主会话共用会话锁，不能同时运行。
 - 不把单台测试机的具体设备名、探测数值或日期结论写进 `README.md`、`AGENTS.md` 等公开文档；未真机验证的能力不得写成已验证。
 - `README.md` 不引用 `AGENTS.md`。更新用户可见行为时同步更新 `README.md` 和 `Docs/使用说明.md`。
 
@@ -67,7 +74,9 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 - **`-Probe` 的 ffmpeg 参数**：dshow 输入必须写成 `-i audio=<设备名>`，不要在值里再包一层英文双引号。
 - **子进程输出**：使用无固定行长度上限的 `lineWriter`，并设置 `cmd.WaitDelay=1s`，避免孙进程占用管道时拖住退出或重连；退出码从 `cmd.ProcessState` 读取。
 - **重连校验**：锁屏/解锁时部分厂商会重启 adbd，无线端口和序列号形式可能变化；重连必须使用 `getprop` 的 `ro.serialno`（缺失回退 `ro.boot.serialno`，再不行才比较型号）确认是同一台手机，要求唯一候选并复检 SDK ≥30。
-- **测试后清理**：真实音频、`-Probe`、强关测试后必须恢复测试前原默认音频，并确认无残留 `scrcpy.exe`、`BorrowMic.exe`、15037 `adb.exe fork-server`、`bin\audio-state.json`、`bin\session.lock`；可能残留失效的 `bin\adb-server.json` 属正常。
+- **剪贴板锁屏限制**：Android 10+ 只有拥有前台焦点的应用或默认输入法能读剪贴板，锁屏/息屏时 shell 身份的 scrcpy-server 无法读取；电脑 → 手机即使发送成功也可能在锁屏下无法粘贴。因此功能限定为亮屏解锁可用，并通过 `dumpsys power`/`dumpsys window` 的状态字段抑制锁屏时的误报日志。
+- **剪贴板协议与清理**：`internal/clipbridge` 按 scrcpy v5.1 控制协议编解码 `SET_CLIPBOARD`/`TYPE_CLIPBOARD`/`GET_CLIPBOARD`，文本上限约 256 KB 并按 UTF-8 边界截断；`GET_CLIPBOARD` 仅用于 `clipboard_autosync=false` 的 live 测试辅助实例；退出/重连时清理临时 reverse 与设备 jar，不能影响主采音实例。
+- **测试后清理**：真实音频、`-Probe`、强关测试后必须恢复测试前原默认音频，并确认无残留 `scrcpy.exe`、`BorrowMic.exe`、15037 `adb.exe fork-server`、`bin\audio-state.json`、`bin\session.lock`；真机剪贴板 live 测试结束后还需确认无残留剪贴板实例、临时 `adb reverse` 和 `borrowmic-clip*.jar`；可能残留失效的 `bin\adb-server.json` 属正常。
 
 ## 常用命令
 
@@ -88,6 +97,10 @@ go test -count=1 ./...               # 单元与 Mock 端到端
 # 可选真实环境测试（会临时修改默认音频/启动真实 ADB server）
 $env:BORROWMIC_LIVE_AUDIO_TEST = '1'; go test ./internal/audio -run Live -v; Remove-Item Env:BORROWMIC_LIVE_AUDIO_TEST
 $env:BORROWMIC_LIVE_ADB_TEST = '1';   go test ./internal/adb -run Live -v;   Remove-Item Env:BORROWMIC_LIVE_ADB_TEST
+# 真机剪贴板端到端（需手机亮屏解锁并保持专用 15037 环境变量；指定 worktree 根目录与当前在线序列号）
+$env:BORROWMIC_LIVE_CLIPBOARD_TEST = '1'; $env:BORROWMIC_LIVE_ROOT = '<worktree根目录>'; $env:BORROWMIC_LIVE_SERIAL = '<IP:端口>'; go test -count=1 ./internal/clipbridge -run TestLiveClipboardSync -v; Remove-Item Env:BORROWMIC_LIVE_CLIPBOARD_TEST,Env:BORROWMIC_LIVE_ROOT,Env:BORROWMIC_LIVE_SERIAL
+# Windows 剪贴板读写 live 测试
+$env:BORROWMIC_LIVE_CLIPBOARD_TEST = '1'; go test -count=1 ./internal/winclip -run TestClipboardRoundTripLive -v; Remove-Item Env:BORROWMIC_LIVE_CLIPBOARD_TEST
 
 # 手动排查 ADB 时必须同时设置两个环境变量，结束后关闭临时 server
 $env:ANDROID_ADB_SERVER_PORT = '15037'
@@ -119,6 +132,7 @@ $env:ADB_MDNS_AUTO_CONNECT = '0'
 - 改音频逻辑：运行真实音频 live 测试或 `-Probe`，确认默认播放未变、默认录音恢复、备份删除。
 - 改 ADB server / Job / 子进程清理：除 Mock 集成测试外，再运行真实 ADB live 测试；能连接真机时验证正常退出与强关后无残留进程。
 - 改设备/状态逻辑：运行 `.\BorrowMic.exe -Status`，确认无误写、默认音频正常且退出后无临时 15037 server。
+- 改剪贴板逻辑：至少运行 `internal/winclip` 与 `internal/clipbridge` 的单元测试及主流程/`-Clipboard` 的 Mock 集成测试；能连接真机时在亮屏解锁状态运行 `TestLiveClipboardSync`，并验证 ADB 重连后剪贴板实例随新序列号重启；锁屏/息屏场景只能验证不打印误导日志，不得声称支持锁屏同步。
 - 只有真机实测后才能声称对应真机场景通过；测试结果按上方“验收记录（仅维护者本地）”的要求更新。
 - 仓库为独立 Git 仓库，主分支 `main`。按一个完整可验证的改动提交，信息用 `<type>(<scope>): <中文摘要>`；不提交 `BorrowMic.exe`、`bin/`、`config.json`、`dist/`、日志或临时文件；`scrcpy/` 是唯一随仓库跟踪的第三方二进制目录。需要并行副本时使用 worktree 并完整复制忽略资源，不要用 Junction 共享 `scrcpy/` 或 `config.json`。
 - 发布流程：更新 `internal/app/app.go` 的 `Version`（升级 scrcpy 时同步 `scripts/scrcpy.lock.json` 并替换 `scrcpy/`），提交后推送 `v*` 标签；GitHub Actions 使用 `windows-latest` 运行测试，并通过 `scripts/package-release.ps1` 生成和上传 Release 资产。

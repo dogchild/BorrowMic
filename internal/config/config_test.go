@@ -10,21 +10,40 @@ import (
 func TestLoadDefaults(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Load(filepath.Join(dir, "config.json"), nil)
-	if cfg.VirtualPair != "Steam" || cfg.LastWirelessAddress != "" {
+	if cfg.VirtualPair != "Steam" || cfg.LastWirelessAddress != "" || !cfg.ClipboardSync {
 		t.Fatalf("unexpected default: %+v", cfg)
+	}
+}
+
+func TestLoadExplicitFalseClipboardSync(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"ClipboardSync":false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(path, nil); got.ClipboardSync {
+		t.Fatalf("ClipboardSync=false was not honored: %+v", got)
 	}
 }
 
 func TestSaveAndLoad(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	cfg := &Config{LastWirelessAddress: "192.168.8.4:40087", VirtualPair: "Steam", LastSerial: "adb-1._adb-tls-connect._tcp"}
+	cfg := &Config{LastWirelessAddress: "192.168.8.4:40087", VirtualPair: "Steam", LastSerial: "adb-1._adb-tls-connect._tcp", ClipboardSync: true}
 	if err := Save(path, cfg); err != nil {
 		t.Fatal(err)
 	}
 	got := Load(path, nil)
 	if *got != *cfg {
 		t.Fatalf("roundtrip mismatch: %+v != %+v", got, cfg)
+	}
+	cfg.ClipboardSync = false
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got = Load(path, nil)
+	if *got != *cfg {
+		t.Fatalf("roundtrip mismatch (false): %+v != %+v", got, cfg)
 	}
 }
 

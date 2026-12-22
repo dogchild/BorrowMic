@@ -612,7 +612,7 @@ func TestStatusMockReadOnly(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
-	for _, want := range []string{"借麦运行状态", "scrcpy 5.1-mock", "Android Debug Bridge version 1.0.41-mock", "192.168.50.2:40000", "ADB 专用端口：15037", "【配置】VirtualPair='Steam'"} {
+	for _, want := range []string{"借麦运行状态", "scrcpy 5.1-mock", "Android Debug Bridge version 1.0.41-mock", "192.168.50.2:40000", "ADB 专用端口：15037", "【配置】VirtualPair='Steam'", "ClipboardSync=true"} {
 		if !strings.Contains(res.out, want) {
 			t.Errorf("status output missing %q:\n%s", want, res.out)
 		}
@@ -708,6 +708,116 @@ func TestOfflineWirelessNoDisconnectMock(t *testing.T) {
 	}
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowClipboardMissingServerMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"剪贴板同步：随借麦自动启动", "剪贴板同步未启动：缺少", "不影响采音", "已停止。"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	if strings.Contains(m.read("adb-calls.log"), "push") {
+		t.Errorf("missing scrcpy-server should not attempt clipboard push:\n%s", m.read("adb-calls.log"))
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowNoClipboardMock(t *testing.T) {
+	m := setupMockRoot(t)
+	if err := os.WriteFile(filepath.Join(m.root, "scrcpy", "scrcpy-server"), []byte("mock"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0", "-NoClipboard")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"已指定 -NoClipboard：本次不启动剪贴板同步。", "已停止。"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	if strings.Contains(res.out, "剪贴板同步未启动") {
+		t.Errorf("-NoClipboard should not attempt to start clipboard sync:\n%s", res.out)
+	}
+	if strings.Contains(m.read("adb-calls.log"), "push") {
+		t.Errorf("-NoClipboard must not push clipboard server:\n%s", m.read("adb-calls.log"))
+	}
+	if strings.Contains(m.read("scrcpy-calls.log"), "--version") {
+		t.Errorf("-NoClipboard should not query scrcpy version:\n%s", m.read("scrcpy-calls.log"))
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowClipboardDisabledConfigMock(t *testing.T) {
+	m := setupMockRoot(t)
+	if err := os.WriteFile(filepath.Join(m.root, "scrcpy", "scrcpy-server"), []byte("mock"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(`{"VirtualPair":"Steam","ClipboardSync":false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"配置文件 ClipboardSync=false：本次不启动剪贴板同步。", "已停止。"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	if strings.Contains(m.read("adb-calls.log"), "push") {
+		t.Errorf("ClipboardSync=false must not push clipboard server:\n%s", m.read("adb-calls.log"))
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.ClipboardSync {
+		t.Errorf("main flow should preserve ClipboardSync=false, got %+v", cfg)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestClipboardOnlyBranchMock(t *testing.T) {
+	m := setupMockRoot(t)
+	if err := os.WriteFile(filepath.Join(m.root, "scrcpy", "scrcpy-server"), []byte("mock"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+
+	res := m.run(t, "", "-Clipboard", "-WaitSec", "2", "-ReconnectSec", "0", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"借麦：剪贴板同步", "剪贴板同步运行中", "剪贴板同步已中断"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	adbCalls := m.read("adb-calls.log")
+	for _, want := range []string{"push", "reverse", "app_process"} {
+		if !strings.Contains(adbCalls, want) {
+			t.Errorf("adb calls missing %q:\n%s", want, adbCalls)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Error("-Clipboard branch should release session.lock")
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("dedicated adb server should be terminated after -Clipboard failure, pid=%d", serverPID)
 	}
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
