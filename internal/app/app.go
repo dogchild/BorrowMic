@@ -17,7 +17,7 @@ import (
 	"borrowmic/internal/session"
 )
 
-const Version = "1.0.1"
+const Version = "1.1.0"
 
 // Run 是 BorrowMic 主程序入口。
 func Run(opts *cli.Options, root string) int {
@@ -26,6 +26,9 @@ func Run(opts *cli.Options, root string) int {
 }
 
 func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitCode int) {
+	if opts.Tray {
+		return runTray(root)
+	}
 	defer func() {
 		if opts.PauseOnError && exitCode != 0 {
 			con.Plain("")
@@ -40,14 +43,34 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 		return showStatus(paths, con)
 	}
 	cfg := config.Load(paths.Config, con)
-	save := func(c *config.Config) error { return config.Save(paths.Config, c) }
+	updateConfig := func(mutate func(*config.Config)) error {
+		return config.Update(paths.Config, func(c *config.Config) error {
+			mutate(c)
+			return nil
+		})
+	}
+	saveProbe := func(c *config.Config) error {
+		return config.Update(paths.Config, func(latest *config.Config) error {
+			latest.ProbePassed = c.ProbePassed
+			latest.ProbeAt = c.ProbeAt
+			return nil
+		})
+	}
+	saveRuntime := func(c *config.Config) error {
+		return config.Update(paths.Config, func(latest *config.Config) error {
+			latest.LastSerial = c.LastSerial
+			latest.LastMode = c.LastMode
+			latest.LastWirelessAddress = c.LastWirelessAddress
+			return nil
+		})
+	}
 
 	if opts.Pair {
 		if _, err := os.Stat(paths.Adb); err != nil {
 			con.Bad("缺少 " + paths.Adb)
 			return 1
 		}
-		if err := adb.InvokeWirelessPair(paths.Adb, cfg, save, con); err != nil {
+		if err := adb.InvokeWirelessPair(paths.Adb, updateConfig, con); err != nil {
 			con.Bad(err.Error())
 			return 1
 		}
@@ -80,7 +103,7 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 		defer session.Release(lock)
 		probeCtx, stopProbe := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stopProbe()
-		if _, err := audio.InvokeProbe(probeCtx, cfg, save, con); err != nil {
+		if _, err := audio.InvokeProbe(probeCtx, cfg, saveProbe, con); err != nil {
 			if errors.Is(err, context.Canceled) || probeCtx.Err() != nil {
 				return 0
 			}
@@ -89,21 +112,35 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 		}
 		return 0
 	}
-	if opts.Clipboard {
+	ensureTray(root)
+	runClipboardBranch := func() int {
 		clipCtx, stopClip := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stopClip()
-		exitCode = runClipboardOnly(clipCtx, opts, paths, cfg, save, con)
+		code := runClipboardOnly(clipCtx, opts, paths, cfg, saveRuntime, con)
 		stopClip()
-		if exitCode == 0 {
+		if code == 0 {
 			con.Plain("")
 			con.Color("已停止。", console.AttrCyan)
 		}
-		return exitCode
+		return code
+	}
+	if opts.Clipboard {
+		return runClipboardBranch()
+	}
+	if !cfg.MicEnabled {
+		if cfg.ClipboardSync && !opts.NoClipboard {
+			con.Color("设置中已关闭麦克风功能：本次仅运行剪贴板同步。", console.AttrDarkGray)
+			return runClipboardBranch()
+		}
+		con.Title("借麦")
+		con.Plain("所有功能均已在设置中关闭（麦克风、剪贴板同步）。")
+		con.Plain("请从系统托盘打开“借麦设置”，至少开启一项功能后再启动 BorrowMic.exe。")
+		return 0
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	exitCode = runMain(ctx, opts, paths, cfg, save, con)
+	exitCode = runMain(ctx, opts, paths, cfg, saveRuntime, con)
 	stop()
 	if exitCode == 0 {
 		con.Plain("")

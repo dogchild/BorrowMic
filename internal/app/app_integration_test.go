@@ -105,7 +105,7 @@ func setupMockRoot(t *testing.T) *mockRoot {
 	if err := os.MkdirAll(state, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := append(os.Environ(), "MOCK_STATE_DIR="+state)
+	env := append(os.Environ(), "MOCK_STATE_DIR="+state, "BORROWMIC_NO_TRAY=1")
 	m := &mockRoot{root: root, stateDir: state, env: env}
 	t.Cleanup(func() {
 		if pid := m.serverPID(); pid > 0 && win.IsProcessAlive(pid) {

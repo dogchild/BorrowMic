@@ -63,7 +63,15 @@ func SetEnv(port int) {
 }
 
 func Run(adbPath string, args ...string) (string, int, error) {
-	cmd := exec.Command(adbPath, args...)
+	return RunContext(context.Background(), adbPath, args...)
+}
+
+// RunContext 与 Run 相同，但支持通过 ctx 取消正在执行的 adb 命令。
+func RunContext(ctx context.Context, adbPath string, args ...string) (string, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, adbPath, args...)
 	cmd.SysProcAttr = &windows.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NO_WINDOW,
@@ -71,6 +79,9 @@ func Run(adbPath string, args ...string) (string, int, error) {
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return string(out), 0, nil
+	}
+	if ctx.Err() != nil {
+		return string(out), -1, ctx.Err()
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
@@ -135,6 +146,14 @@ func ParseMdnsCandidates(out string) []string {
 
 func FindMdnsCandidates(adbPath string) []string {
 	out, _, err := Run(adbPath, "mdns", "services")
+	if err != nil {
+		return nil
+	}
+	return ParseMdnsCandidates(out)
+}
+
+func findMdnsCandidatesContext(ctx context.Context, adbPath string) []string {
+	out, _, err := RunContext(ctx, adbPath, "mdns", "services")
 	if err != nil {
 		return nil
 	}

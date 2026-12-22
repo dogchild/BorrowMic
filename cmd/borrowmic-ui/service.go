@@ -1,0 +1,36 @@
+package main
+
+import "borrowmic/internal/settings"
+
+// UIService 只暴露前端需要调用的方法（Wails 会绑定它的所有导出方法）。
+type UIService struct {
+	svc *settings.Service
+}
+
+func (u *UIService) GetState() (*settings.State, error) {
+	return u.svc.GetState()
+}
+
+func (u *UIService) SetFeatures(micEnabled, clipboardSync bool) error {
+	return u.svc.SetFeatures(micEnabled, clipboardSync)
+}
+
+func (u *UIService) DeleteDevice(id string) error {
+	return u.svc.DeleteDevice(id)
+}
+
+func (u *UIService) SetDefaultDevice(id string) error {
+	return u.svc.SetDefaultDevice(id)
+}
+
+func (u *UIService) StartPair(pairAddress, code string) error {
+	return u.svc.StartPair(pairAddress, code)
+}
+
+func (u *UIService) ConnectDevice(address string) error {
+	return u.svc.ConnectDevice(address)
+}
+
+func (u *UIService) CancelPair() error {
+	return u.svc.CancelPair()
+}

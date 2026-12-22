@@ -15,18 +15,32 @@ import (
 	"borrowmic/internal/console"
 )
 
+// PairedDevice 是已保存的无线配对手机记录。
+type PairedDevice struct {
+	ID              string `json:"ID"`
+	Name            string `json:"Name"`
+	Model           string `json:"Model"`
+	Release         string `json:"Release"`
+	SDK             int    `json:"SDK"`
+	Address         string `json:"Address"`
+	PairedAt        string `json:"PairedAt"`
+	LastConnectedAt string `json:"LastConnectedAt"`
+}
+
 type Config struct {
-	LastWirelessAddress string `json:"LastWirelessAddress"`
-	VirtualPair         string `json:"VirtualPair"`
-	ProbePassed         bool   `json:"ProbePassed"`
-	ProbeAt             string `json:"ProbeAt"`
-	LastSerial          string `json:"LastSerial"`
-	LastMode            string `json:"LastMode"`
-	ClipboardSync       bool   `json:"ClipboardSync"`
+	LastWirelessAddress string         `json:"LastWirelessAddress"`
+	VirtualPair         string         `json:"VirtualPair"`
+	ProbePassed         bool           `json:"ProbePassed"`
+	ProbeAt             string         `json:"ProbeAt"`
+	LastSerial          string         `json:"LastSerial"`
+	LastMode            string         `json:"LastMode"`
+	ClipboardSync       bool           `json:"ClipboardSync"`
+	MicEnabled          bool           `json:"MicEnabled"`
+	PairedDevices       []PairedDevice `json:"PairedDevices"`
 }
 
 func Default() *Config {
-	return &Config{VirtualPair: "Steam", ClipboardSync: true}
+	return &Config{VirtualPair: "Steam", ClipboardSync: true, MicEnabled: true}
 }
 
 func Load(path string, con *console.Console) *Config {
@@ -131,6 +145,44 @@ func backupCorrupt(path, reason string, con *console.Console) {
 	if con != nil {
 		con.Warn(fmt.Sprintf("配置文件损坏（%s），且备份失败，本次使用默认配置。", reason))
 	}
+}
+
+const configMutexName = `Local\BorrowMicConfig`
+
+// Update 在跨进程互斥保护下读取磁盘上的最新配置，仅修改 mutate 指定的字段后原子保存。
+// 主程序（LastSerial/LastMode/LastWirelessAddress）与设置页（功能开关/已保存手机）都通过它写入，避免整份覆盖丢字段。
+func Update(path string, mutate func(*Config) error) error {
+	if mutate == nil {
+		return errors.New("config.Update: mutate 不能为空")
+	}
+	name, err := windows.UTF16PtrFromString(configMutexName)
+	if err != nil {
+		return err
+	}
+	mu, err := windows.CreateMutex(nil, false, name)
+	if err != nil {
+		return fmt.Errorf("创建配置互斥量失败：%w", err)
+	}
+	defer windows.CloseHandle(mu)
+	wait, err := windows.WaitForSingleObject(mu, 10000)
+	if err != nil {
+		return fmt.Errorf("等待配置互斥量失败：%w", err)
+	}
+	switch wait {
+	case 0x00000000: // WAIT_OBJECT_0
+	case 0x00000080: // WAIT_ABANDONED
+	case 0x00000102: // WAIT_TIMEOUT
+		return errors.New("等待配置文件锁超时，请稍后重试")
+	default:
+		return fmt.Errorf("等待配置互斥量返回未知结果：0x%X", wait)
+	}
+	defer windows.ReleaseMutex(mu)
+
+	cfg := Load(path, nil)
+	if err := mutate(cfg); err != nil {
+		return err
+	}
+	return Save(path, cfg)
 }
 
 func Save(path string, cfg *Config) error {

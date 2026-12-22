@@ -1,11 +1,13 @@
 package adb
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"borrowmic/internal/config"
 	"borrowmic/internal/win"
 )
 
@@ -207,4 +209,57 @@ func TestFindMdnsCandidatesWithMockADB(t *testing.T) {
 		// placeholder to keep t.TempDir used; mock exe covered by integration tests elsewhere
 	}
 	_ = dir
+}
+
+func TestPairWirelessValidatesBeforeCallingAdb(t *testing.T) {
+	hint := &LanHint{LocalIP: "192.168.50.10", Prefix: "192.168.50.", Alias: "WLAN"}
+	_, err := PairWireless(nil, "Z:\\not-exists\\adb.exe", PairRequest{PairAddress: "bad", Code: "123456", Hint: hint}, PairReporter{})
+	var pe *PairStageError
+	if !errors.As(err, &pe) || pe.Stage != "address" {
+		t.Fatalf("expected address stage error, got %v", err)
+	}
+	_, err = PairWireless(nil, "Z:\\not-exists\\adb.exe", PairRequest{PairAddress: "20 37000", Code: "  ", Hint: hint}, PairReporter{})
+	if !errors.As(err, &pe) || pe.Stage != "pair" {
+		t.Fatalf("expected pair stage error for empty code, got %v", err)
+	}
+	_, err = ConnectWireless(nil, "Z:\\not-exists\\adb.exe", "", hint, PairReporter{})
+	if !errors.As(err, &pe) || pe.Stage != "connect" || !pe.NeedConnectAddress {
+		t.Fatalf("expected connect stage error, got %v", err)
+	}
+}
+
+func TestSavePairedResultUpsertsAndPreservesName(t *testing.T) {
+	cfg := &config.Config{MicEnabled: true, ClipboardSync: true}
+	res := &PairResult{
+		Address: "192.168.50.2:40001",
+		Info:    DeviceInfo{SerialNo: "SN-1", Model: "MockPhone", Release: "14", SDK: 34},
+	}
+	SavePairedResult(cfg, res)
+	if len(cfg.PairedDevices) != 1 {
+		t.Fatalf("got %d devices", len(cfg.PairedDevices))
+	}
+	d := cfg.PairedDevices[0]
+	if d.ID != "SN-1" || d.Name != "MockPhone" || d.Address != "192.168.50.2:40001" || d.SDK != 34 {
+		t.Fatalf("unexpected device: %+v", d)
+	}
+	if cfg.LastWirelessAddress != "192.168.50.2:40001" || cfg.LastSerial != "192.168.50.2:40001" {
+		t.Fatalf("last fields not updated: %+v", cfg)
+	}
+	cfg.PairedDevices[0].Name = "我的手机"
+	SavePairedResult(cfg, &PairResult{
+		Address: "192.168.50.2:40002",
+		Info:    DeviceInfo{SerialNo: "SN-1", Model: "MockPhone", Release: "14", SDK: 34},
+	})
+	if len(cfg.PairedDevices) != 1 {
+		t.Fatalf("expected upsert, got %+v", cfg.PairedDevices)
+	}
+	d = cfg.PairedDevices[0]
+	if d.Name != "我的手机" || d.Address != "192.168.50.2:40002" {
+		t.Fatalf("upsert mismatch: %+v", d)
+	}
+	// 没有序列号时回退为连接地址作为主键
+	SavePairedResult(cfg, &PairResult{Address: "192.168.50.3:40005", Info: DeviceInfo{Model: "Other"}})
+	if len(cfg.PairedDevices) != 2 || cfg.PairedDevices[1].ID != "192.168.50.3:40005" {
+		t.Fatalf("fallback id mismatch: %+v", cfg.PairedDevices)
+	}
 }

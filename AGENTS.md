@@ -7,7 +7,8 @@
 BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的本地工具：
 
 - 手机端不安装 App、不使用浏览器或扫码页面；通过 `scrcpy\` 中的 scrcpy 便携版（含 `adb.exe`、`scrcpy-server`）临时启动服务端，以 shell 身份调用 Android `AudioRecord` 采集音频。
-- 电脑端是纯 Go 单可执行文件 `BorrowMic.exe`（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗。
+- 电脑端是纯 Go 双可执行文件（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗：`BorrowMic.exe` 为采音/控制台主程序，内置纯 Go 系统托盘（`-Tray`，不 import Wails，主程序启动时顺带拉起）；`BorrowMicUI.exe` 为按需启动的 Wails v3 图形设置页（WebView2），关闭窗口即进程退出并释放 WebView2，由托盘双击/右键或用户直接运行拉起。
+- 设置页包含「已保存手机」（无线条目可设为默认/删除；当前在线 USB 条目仅展示不可删除）与「功能开关」（`MicEnabled` 默认 `true`、`ClipboardSync` 默认 `true`、文件互传仅置灰占位“即将推出”且不写配置）。关闭麦克风且剪贴板也关闭时主程序提示后退出 0。
 - 支持 USB 有线 ADB 和局域网无线 ADB；复用本机已有的虚拟声卡（优先 `Steam Streaming Microphone`，其次 `VB-CABLE`），不安装驱动；两者都不存在时提示用户自行安装 VB-CABLE。
 - 运行时只临时切换默认录音（Capture），不修改系统默认播放（Render）；把 `scrcpy.exe` 的输出按应用路由到虚拟输出端，退出时恢复原默认录音。
 - 可选附带手机 ↔ 电脑纯文本剪贴板同步：默认随借麦自动启动，可用 `-Clipboard` 单独运行、`-NoClipboard` 或 `config.json` 的 `ClipboardSync=false` 关闭；仅在手机亮屏并解锁时双向可用，锁屏/息屏时两个方向均不支持。
@@ -30,10 +31,14 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 | `internal/adb/` | 专用 ADB server 生命周期、设备发现、mDNS、配对与重连身份校验 |
 | `internal/scrcpy/` | scrcpy 参数、启动、警告过滤、按应用路由轮询与退出码传递 |
 | `internal/session/` | `bin\session.lock` 原子抢锁、失效锁清理与会话识别 |
-| `internal/app/` | 主流程、`-Clipboard`/`-Pair`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
+| `internal/settings/` | 设置页后端服务（配置合并更新、已保存手机、异步配对/连接任务、退出清理临时 ADB server），不依赖 Wails |
+| `internal/tray/` | 纯 Go Windows 托盘（隐藏窗口 + `Shell_NotifyIconW` + 单实例互斥量 `Local\BorrowMicTray`），按需拉起并优雅关闭设置窗口 |
+| `internal/brandicon/` | 内嵌图标资源（`icon.png`/`tray.png`/`icon.ico`） |
+| `cmd/borrowmic-ui/` | Wails v3 设置页入口、`UIService` 包装与嵌入的 `web/` 静态资源及生成的 `web/bindings/` |
+| `internal/app/` | 主流程、`-Clipboard`/`-Pair`/`-Tray`/`-Status`/`-RestoreAudio`/`-Probe` 分支、托盘拉起、状态页与清理 |
 | `scripts/` | 发布打包脚本与 scrcpy 官方包版本/校验清单 |
 
-`scrcpy/` 是随仓库固定提供的上游 Windows x64 便携包，保持上游文件原样，升级时整体替换并同步 `scripts/scrcpy.lock.json`。运行/构建产物不纳入 Git：`BorrowMic.exe`、`bin/`、`config.json`、`dist/`。`build.ps1` 构建根目录 `BorrowMic.exe` 并恢复当前终端的 Go 环境变量；`scripts/package-release.ps1` 负责本地与 CI 共用的发布打包。
+`scrcpy/` 是随仓库固定提供的上游 Windows x64 便携包，保持上游文件原样，升级时整体替换并同步 `scripts/scrcpy.lock.json`。运行/构建产物不纳入 Git：`BorrowMic.exe`、`BorrowMicUI.exe`、`bin/`、`config.json`、`dist/`。`build.ps1` 构建根目录 `BorrowMic.exe` 与 `BorrowMicUI.exe`（后者 `-tags production -H windowsgui`）并恢复当前终端的 Go 环境变量；`scripts/package-release.ps1` 负责本地与 CI 共用的发布打包，便携包与发布资产需同时包含两个 exe。`cmd/borrowmic-ui/web/` 为无构建步骤的静态页面（HTML/CSS/ES module），JS 绑定由 Wails v3 CLI 生成并提交。
 
 ## 核心流程
 
@@ -44,8 +49,11 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 5. 以挂起方式启动 `scrcpy.exe`，纳入独立 Job Object 后恢复运行；按应用把输出路由到虚拟声卡；处理设备断线后的自动重连。
 6. 主会话默认同时启动剪贴板 runner（`ClipboardSync && !-NoClipboard`）：复用同一 `scrcpy\scrcpy-server` 另起仅控制通道实例，独立设备 jar `/data/local/tmp/borrowmic-clipboard.jar`、独立 `adb reverse` 与独立 Job Object；scrcpy 断线重连后按新序列号重启剪贴板实例，剪贴板失败不影响采音。
 7. 退出时恢复默认录音并校验，关闭 ADB server Job，释放会话锁。强关时由 Windows 内核关闭两个 Job 句柄完成清理。
+8. 常规启动分支（`-Pair`/`-Probe`/`-RestoreAudio`/`-Status`/`-Tray` 之外）在检查 Probe 后调用 `ensureTray`：仅当 `BorrowMicUI.exe` 存在、未设 `BORROWMIC_NO_TRAY=1` 且托盘互斥量未占用时，以 `BorrowMic.exe -Tray` 隐藏启动托盘；Mock 测试根目录没有 UI exe，不会触发。
 
-`-Pair`、`-Status`、`-RestoreAudio`、`-Probe` 是独立分支，不启动主会话；`-Clipboard` 是仅运行剪贴板同步的独立分支（占同一 `bin\session.lock`，不能与主会话并行）。`-Status` 必须保持只读并输出 `ClipboardSync`；`-Probe` 会临时切换默认播放并恢复；`-RestoreAudio` 会清理失效锁并恢复音频。
+配置写入统一走 `config.Update`（命名互斥量 `Local\BorrowMicConfig` + 原子保存），主程序只合并 `LastSerial`/`LastMode`/`LastWirelessAddress` 或 `ProbePassed`/`ProbeAt`，设置页只改功能开关或 `PairedDevices`/默认地址，CLI `-Pair` 同样只合并配对结果，避免整份覆盖丢字段。
+
+`-Pair`、`-Status`、`-RestoreAudio`、`-Probe` 是独立分支，不启动主会话；`-Tray` 仅运行托盘，与上述模式参数互斥；`-Clipboard` 是仅运行剪贴板同步的独立分支（占同一 `bin\session.lock`，不能与主会话并行）。`-Status` 必须保持只读并输出 `ClipboardSync`、`MicEnabled` 与 `PairedDevices` 数量；`-Probe` 会临时切换默认播放并恢复；`-RestoreAudio` 会清理失效锁并恢复音频。
 
 ## 必须保持的约束
 
@@ -65,6 +73,10 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 - 剪贴板同步仅在手机亮屏并解锁时双向可用；不得引入需要手机 App/输入法/无障碍、root 或保持常亮的锁屏方案，不得把锁屏描述为可用；锁屏/息屏时不要打印误导性的“电脑 → 手机”成功日志（状态检测失败或字段缺失时默认保留日志）。
 - `config.json` 的 `ClipboardSync` 默认 `true`；`-NoClipboard` 与 `ClipboardSync=false` 只关闭本次剪贴板同步，`-Clipboard` 与主会话共用会话锁，不能同时运行。
 - 不把单台测试机的具体设备名、探测数值或日期结论写进 `README.md`、`AGENTS.md` 等公开文档；未真机验证的能力不得写成已验证。
+- 托盘保持纯 Go，不得 import Wails/WebView2；`BorrowMicUI.exe` 为 GUI 子系统程序，拉起时不得设置 `HideWindow`/`CREATE_NO_WINDOW`（其 `SW_HIDE` 会让 Wails 窗口以隐藏状态启动）。托盘退出时先向设置窗口发送 `WM_CLOSE` 让其正常清理，超时再强制结束。
+- Wails v3.1 在 Windows 关闭最后一个窗口时直接 `PostQuitMessage`，不会触发 `OnShutdown`；`cmd/borrowmic-ui/main.go` 必须在 `wailsApp.Run()` 返回后显式调用幂等的 `svc.Shutdown()`，确保临时拉起的 15037 ADB server 被结束。
+- 设置页前端只通过 `cmd/borrowmic-ui/service.go` 的 `UIService` 暴露方法（`GetState`/`SetFeatures`/`DeleteDevice`/`SetDefaultDevice`/`StartPair`/`ConnectDevice`/`CancelPair`）；配对进度用事件 `pair:update`，前端从 `/wails/runtime.js` 引入 `Events`。修改暴露方法或 JSON 模型后必须用 `wails3 generate bindings -b -d cmd/borrowmic-ui/web/bindings ./cmd/borrowmic-ui` 重新生成绑定。文件互传占位不写配置，不得假装已实现。
+- `tests`/Mock 根的 `BORROWMIC_NO_TRAY=1` 只用于禁用托盘拉起；真实运行验证需确认关闭设置窗口后 `BorrowMicUI.exe`、WebView2 子进程与本次临时 adb 全部退出，且托盘进程仍可启动设置窗口。
 - `README.md` 不引用 `AGENTS.md`。更新用户可见行为时同步更新 `README.md` 和 `Docs/使用说明.md`。
 
 ## 常见坑
@@ -83,10 +95,11 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 在项目根目录执行：
 
 ```powershell
-.\build.ps1                          # 构建 BorrowMic.exe
+.\build.ps1                          # 构建 BorrowMic.exe 与 BorrowMicUI.exe
 gofmt -l .
 go vet ./...
 go test -count=1 ./...               # 单元与 Mock 端到端
+wails3 generate bindings -b -d cmd/borrowmic-ui/web/bindings ./cmd/borrowmic-ui   # 仅修改设置页服务接口后需要
 .\BorrowMic.exe --version
 .\BorrowMic.exe -Status
 .\BorrowMic.exe -Probe                # 需要 ffmpeg

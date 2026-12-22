@@ -20,6 +20,7 @@ type Options struct {
 	Probe           bool
 	Status          bool
 	RestoreAudio    bool
+	Tray            bool
 	Clipboard       bool
 	NoClipboard     bool
 	ScreenOff       bool
@@ -61,6 +62,7 @@ func Usage() string {
   -Status                    查看运行状态
   -RestoreAudio              恢复默认录音设备
   -Clipboard                 仅运行剪贴板双向同步（仅在手机亮屏并解锁时可用，不采集麦克风，可单独常驻）
+  -Tray                      常驻系统托盘（主程序运行时自动拉起；双击托盘图标打开设置）
   -NoClipboard               本次不启动剪贴板同步（默认随借麦自动启动，仅手机亮屏并解锁时双向同步；也可在 config.json 设置 ClipboardSync=false）
   -NoSwitchDefault           不自动切换默认录音，也不设置按应用输出路由
   -ScreenOff                 实验性：启动后让手机熄屏
@@ -78,6 +80,7 @@ func Parse(args []string) (Options, error) {
 		"probe":           &opts.Probe,
 		"status":          &opts.Status,
 		"restoreaudio":    &opts.RestoreAudio,
+		"tray":            &opts.Tray,
 		"clipboard":       &opts.Clipboard,
 		"noclipboard":     &opts.NoClipboard,
 		"screenoff":       &opts.ScreenOff,
@@ -244,6 +247,9 @@ func (o *Options) Validate() error {
 	}
 	if o.Clipboard && o.NoClipboard {
 		return fmt.Errorf("不能同时使用 -Clipboard 和 -NoClipboard：前者仅运行剪贴板同步，后者关闭剪贴板同步。")
+	}
+	if o.Tray && (o.Pair || o.Probe || o.Status || o.RestoreAudio || o.Clipboard || o.NoClipboard || o.ScreenOff || o.KeepAwake || o.NoSwitchDefault || o.Address != "" || o.Serial != "") {
+		return fmt.Errorf("-Tray 不能与其他运行模式参数同时使用。")
 	}
 	return nil
 }

@@ -298,6 +298,6 @@ func showStatus(p Paths, con *console.Console) int {
 	}
 
 	con.Plain("")
-	con.Plain(fmt.Sprintf("【配置】VirtualPair='%s'  LastWirelessAddress='%s'  LastSerial='%s'  ClipboardSync=%t", cfg.VirtualPair, cfg.LastWirelessAddress, cfg.LastSerial, cfg.ClipboardSync))
+	con.Plain(fmt.Sprintf("【配置】VirtualPair='%s'  LastWirelessAddress='%s'  LastSerial='%s'  ClipboardSync=%t  MicEnabled=%t  PairedDevices=%d", cfg.VirtualPair, cfg.LastWirelessAddress, cfg.LastSerial, cfg.ClipboardSync, cfg.MicEnabled, len(cfg.PairedDevices)))
 	return exitCode
 }

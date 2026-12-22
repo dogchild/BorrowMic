@@ -55,7 +55,7 @@ jobs:
           BorrowMic（借麦）$version 发布版本。
 
           - 便携包（推荐）：BorrowMic-$version-win-x64-portable.zip，解压即用
-          - 单文件：BorrowMic.exe
+          - 单文件：BorrowMic.exe（命令行主程序）与 BorrowMicUI.exe（设置页，需与主程序放在同一目录）
           - scrcpy 官方 Windows x64 便携包：$($lock.asset)，原样附带，许可见包内 LICENSE.txt
           - 校验和：SHA256SUMS.txt
           "@

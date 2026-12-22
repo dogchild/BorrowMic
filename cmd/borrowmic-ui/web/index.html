@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>借麦设置</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="./icon.png" alt="" class="brand-icon">
+        <div>
+          <h1>借麦设置</h1>
+          <p>BorrowMic · 把手机当作电脑麦克风</p>
+        </div>
+      </div>
+      <span id="version" class="version"></span>
+    </header>
+
+    <main class="content">
+      <div id="adb-warning" class="banner warning hidden"></div>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>已保存手机</h2>
+            <p class="hint">无线设备可以设为默认或删除；USB 有线设备插入后自动显示，无需配对，也无需删除。</p>
+          </div>
+          <button id="refresh-btn" class="btn ghost" type="button">刷新</button>
+        </div>
+
+        <div id="device-list" class="device-list"></div>
+
+        <div class="pair-toggle-row">
+          <button id="pair-toggle" class="btn primary" type="button">＋ 配对新手机</button>
+        </div>
+
+        <div id="pair-panel" class="pair-panel hidden">
+          <ol class="pair-steps">
+            <li>在手机上打开：<b>开发者选项 → 无线调试</b>，并保持在该页面。</li>
+            <li>点 <b>“使用配对码配对设备”</b>，手机会弹出配对地址（IP:端口）和 6 位配对码。</li>
+            <li>把地址和配对码填到下面，点击“开始配对”。</li>
+          </ol>
+
+          <form id="pair-form" class="pair-form" autocomplete="off">
+            <div class="field grow">
+              <label for="pair-addr">配对地址（手机弹窗显示的 IP:端口）</label>
+              <input id="pair-addr" type="text" spellcheck="false" placeholder="例如 192.168.8.4 37000（可只填最后一段）">
+            </div>
+            <div class="field code">
+              <label for="pair-code">6 位配对码</label>
+              <input id="pair-code" type="text" inputmode="numeric" maxlength="6" spellcheck="false" placeholder="123456">
+            </div>
+            <button id="pair-start" class="btn primary" type="submit">开始配对</button>
+            <button id="pair-cancel" class="btn ghost hidden" type="button">取消</button>
+          </form>
+          <p id="pair-lan-hint" class="hint inline-hint"></p>
+          <p id="pair-form-error" class="form-error hidden"></p>
+
+          <div id="pair-status" class="pair-status hidden">
+            <div class="status-line">
+              <span id="pair-spinner" class="spinner hidden"></span>
+              <span id="pair-message"></span>
+            </div>
+            <pre id="pair-logs" class="pair-logs"></pre>
+          </div>
+
+          <form id="connect-form" class="pair-form connect-form hidden" autocomplete="off">
+            <div class="field grow">
+              <label for="connect-addr">连接地址（手机“无线调试”主页显示的 IP:端口，不是上面的配对端口）</label>
+              <input id="connect-addr" type="text" spellcheck="false" placeholder="例如 192.168.8.4 40001">
+            </div>
+            <button id="connect-start" class="btn primary" type="submit">连接</button>
+            <button id="connect-cancel" class="btn ghost hidden" type="button">取消</button>
+          </form>
+          <p id="connect-form-error" class="form-error hidden"></p>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>功能开关</h2>
+            <p class="hint">勾选需要启用的功能。改动立即保存，下次启动 BorrowMic.exe 时生效。</p>
+          </div>
+        </div>
+
+        <div class="feature-list">
+          <label class="feature-row" for="chk-mic">
+            <input type="checkbox" id="chk-mic">
+            <span class="feature-text">
+              <span class="feature-title">麦克风</span>
+              <span class="feature-desc">启动 BorrowMic.exe 时把手机作为电脑麦克风（scrcpy 采集）</span>
+            </span>
+          </label>
+          <label class="feature-row" for="chk-clip">
+            <input type="checkbox" id="chk-clip">
+            <span class="feature-text">
+              <span class="feature-title">剪贴板同步</span>
+              <span class="feature-desc">手机与电脑双向同步纯文本剪贴板（仅手机亮屏并解锁时可用）</span>
+            </span>
+          </label>
+          <label class="feature-row disabled" for="chk-file">
+            <input type="checkbox" id="chk-file" disabled>
+            <span class="feature-text">
+              <span class="feature-title">文件互传 <span class="badge soon">即将推出</span></span>
+              <span class="feature-desc">在手机与电脑之间传输文件，后续版本提供</span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <p class="footnote">关闭窗口后，设置进程与 WebView2 占用完全释放；借麦托盘继续驻留，双击托盘图标可再次打开设置。</p>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

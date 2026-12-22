@@ -1,6 +1,6 @@
 # BorrowMic（借麦）
 
-BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风使用的本地工具。手机端无需安装 App；电脑端是纯 Go 单文件程序 `BorrowMic.exe`，通过 scrcpy 采集手机音频，并复用本机已有的虚拟声卡，让会议、录音软件可以直接把手机当作麦克风输入。
+BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风使用的本地工具。手机端无需安装 App；电脑端由两个 Go 程序组成：`BorrowMic.exe` 是采音与控制台主程序（顺带常驻轻量系统托盘），`BorrowMicUI.exe` 是按需启动的设置页窗口（Wails v3 + WebView2，关闭即退出）。程序通过 scrcpy 采集手机音频，并复用本机已有的虚拟声卡，让会议、录音软件可以直接把手机当作麦克风输入。
 
 ## 功能特点
 
@@ -9,8 +9,9 @@ BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风使�
 - 使用便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
 - 复用本机已有的虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`；两者都不存在时会提示安装 VB-CABLE。运行期间只临时切换默认录音，退出时恢复原默认录音。
 - 可在借麦运行时附带手机 ↔ 电脑双向剪贴板同步（纯文本，仅在手机亮屏并解锁时双向同步）；默认随借麦自动启动，也可用 `-Clipboard` 单独运行，或用 `-NoClipboard` 关闭。手机端无需安装 App。
+- 图形化设置页（`BorrowMicUI.exe`）：管理「已保存手机」（无线设备可设为默认或删除，USB 有线设备插上自动显示、无需配对）与「功能开关」（麦克风、剪贴板同步，文件互传占位即将推出）。
+- 轻量系统托盘：纯 Go 常驻，不依赖 WebView2；双击托盘图标或右键选择“打开设置”即可拉起设置页，关闭设置页后 WebView2 占用完全释放。
 - 正常退出或强制关闭时，通过 Windows Job Object 自动结束 scrcpy 和本工具专用 ADB server。
-- 一个 `BorrowMic.exe` 即可运行，附带使用相对路径的无线配对和音频恢复 CMD 脚本。
 
 ## 工作原理
 
@@ -31,7 +32,7 @@ scrcpy.exe（Opus 音频）
 
 ## 环境要求
 
-- Windows 10/11 x64
+- Windows 10/11 x64；使用图形设置页需要系统已有 Microsoft Edge WebView2 Runtime（Windows 11 自带，Windows 10 通常已随 Edge 安装，缺失时可从微软官网安装 Evergreen Runtime）
 - Android 11（SDK 30）及以上，手机开启“开发者选项”和“USB 调试”
 - scrcpy Windows x64 便携版（已随仓库提供在 `scrcpy\`）
 - 虚拟声卡端点：优先使用已有的 `Steam Streaming Microphone`，没有时使用 `VB-CABLE`；两者都不存在时请自行安装 [VB-CABLE](https://vb-audio.com/Cable/)
@@ -48,12 +49,14 @@ scrcpy.exe（Opus 音频）
 .\build.ps1
 ```
 
-构建产物为根目录下的 `BorrowMic.exe`。需要重新构建时：将 Go 加入 PATH，然后在 PowerShell 7 中运行。
+构建产物为根目录下的 `BorrowMic.exe` 和 `BorrowMicUI.exe`（两者需放在同一目录）。需要重新构建时：将 Go 加入 PATH，然后在 PowerShell 7 中运行。修改设置页后端服务方法后，还需用 Wails v3 CLI 重新生成前端 JS 绑定（命令见 `AGENTS.md`）。
 
 ### 2. 连接手机
 
 - **USB（推荐）**：用支持数据传输的 USB 线连接电脑，在手机上勾选“始终允许 USB 调试”并确认。
-- **无线**：手机和电脑连接同一 Wi-Fi，打开手机的“无线调试”，双击 `启动无线ADB配对.cmd`，按提示输入配对地址、配对码和连接地址。输入 IP 与端口时用空格分隔，例如 `100 45678`。
+- **无线**：手机和电脑连接同一 Wi-Fi，打开手机的“无线调试”，任选一种方式配对：
+  - **图形设置页（推荐）**：运行 `BorrowMicUI.exe`，点击「配对新手机」，按手机弹窗填写配对地址和 6 位配对码；配对成功后保存到「已保存手机」，之后可设为默认或删除。
+  - **命令行**：双击 `启动无线ADB配对.cmd`，按提示输入配对地址、配对码和连接地址。输入 IP 与端口时用空格分隔，例如 `100 45678`。
 
 ### 3. 开始使用
 
@@ -65,13 +68,16 @@ scrcpy.exe（Opus 音频）
 
 程序启动后，在会议或录音软件中选择程序提示的虚拟麦克风：使用 Steam 时通常为 `麦克风 (Steam Streaming Microphone)`，使用 VB-CABLE 时为 `CABLE Output (VB-Audio Virtual Cable)`；扬声器保持使用耳机或真实扬声器（不要选择虚拟声卡的播放端，否则会形成回声）。按 `Ctrl+C` 正常停止；如果程序异常退出，可双击 `恢复默认音频设备.cmd` 恢复默认录音。
 
+启动 `BorrowMic.exe` 时会在系统托盘顺带驻留一个托盘图标（纯 Go，不拉起 WebView2）：双击图标或右键选择“打开设置”即可打开设置页；右键“退出”结束托盘并关闭仍在运行的设置窗口。不运行 `BorrowMic.exe` 时，也可以直接双击 `BorrowMicUI.exe` 打开设置页。设置页里的功能开关（麦克风、剪贴板同步）会立即保存，下次启动 `BorrowMic.exe` 时生效。
+
 ## 常用参数
 
 | 参数 | 说明 |
 | --- | --- |
 | 无参数 | 自动模式，优先 USB，否则尝试无线连接 |
 | `-Mode Auto\|Usb\|Wireless` | 指定连接模式 |
-| `-Pair` | 启动无线 ADB 配对向导 |
+| `-Pair` | 启动无线 ADB 配对向导（命令行；也可用图形设置页配对） |
+| `-Tray` | 仅运行系统托盘（通常由 `BorrowMic.exe` 自动拉起，无需手动指定） |
 | `-Status` | 只读查看设备、音频端点、配置与运行诊断 |
 | `-RestoreAudio` | 恢复上次保存的默认录音设备 |
 | `-Probe` | 探测可用的虚拟声卡回环（需要 ffmpeg） |
@@ -87,7 +93,7 @@ scrcpy.exe（Opus 音频）
 ## 文档
 
 - [使用说明](Docs/使用说明.md)：安装、连接、完整参数、工作原理、故障排查与卸载
-- [第三方许可](Docs/第三方许可.md)：`golang.org/x/sys` 的版权与许可声明
+- [第三方许可](Docs/第三方许可.md)：`golang.org/x/sys` 与 Wails v3（MIT）的版权与许可声明
 
 ## 注意事项
 
@@ -107,6 +113,6 @@ scrcpy.exe（Opus 音频）
 - Copyright (C) 2018-2026 Romain Vimont
 - 许可：Apache License 2.0，scrcpy 的许可文本随包保存在 `scrcpy\LICENSE.txt`
 
-`scrcpy\` 目录随仓库提供，分发时请保留其中的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可，版权、许可与专利声明见 [Docs/第三方许可.md](Docs/第三方许可.md)。
+`scrcpy\` 目录随仓库提供，分发时请保留其中的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可，设置页使用 [Wails v3](https://github.com/wailsapp/wails)（MIT 许可），版权、许可与专利声明见 [Docs/第三方许可.md](Docs/第三方许可.md)。
 
 Copyright 2026 BorrowMic contributors

@@ -1,0 +1,525 @@
+// Package settings 实现借麦设置页的后端逻辑（配置读写、已保存手机、配对任务），不依赖 Wails，便于单测。
+package settings
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"borrowmic/internal/adb"
+	"borrowmic/internal/config"
+	"borrowmic/internal/session"
+	"borrowmic/internal/win"
+)
+
+type Options struct {
+	Root       string
+	AdbPath    string
+	ConfigPath string
+	LockPath   string
+	Version    string
+}
+
+// SavedDevice 是设置页展示的手机条目：无线条目来自 config.PairedDevices，有线条目来自当前在线的 USB 设备。
+type SavedDevice struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Model           string `json:"model"`
+	Release         string `json:"release"`
+	SDK             int    `json:"sdk"`
+	Address         string `json:"address"`
+	PairedAt        string `json:"pairedAt"`
+	LastConnectedAt string `json:"lastConnectedAt"`
+	Connection      string `json:"connection"` // wireless | usb
+	Deletable       bool   `json:"deletable"`
+	Default         bool   `json:"default"`
+	Online          bool   `json:"online"`
+}
+
+type PairStatus struct {
+	State   string   `json:"state"` // idle | pairing | discovering | connecting | need_connect | connected | failed | cancelled
+	Message string   `json:"message"`
+	Logs    []string `json:"logs"`
+}
+
+type State struct {
+	Version       string        `json:"version"`
+	MicEnabled    bool          `json:"micEnabled"`
+	ClipboardSync bool          `json:"clipboardSync"`
+	LanHint       string        `json:"lanHint"`
+	LanPrefix     string        `json:"lanPrefix"`
+	LanAlias      string        `json:"lanAlias"`
+	AdbReady      bool          `json:"adbReady"`
+	Devices       []SavedDevice `json:"devices"`
+	Pair          PairStatus    `json:"pair"`
+}
+
+type Service struct {
+	opts Options
+	hint *adb.LanHint
+
+	pairMu      sync.Mutex
+	pairStatus  PairStatus
+	pairCancel  context.CancelFunc
+	pairRunning bool
+	emit        func(PairStatus)
+
+	serverMu      sync.Mutex
+	serversBefore map[string]bool
+	lockWasActive bool
+	snapshotTaken bool
+	shutdownDone  bool
+}
+
+const maxPairLogs = 80
+
+func New(opts Options) *Service {
+	s := &Service{
+		opts:          opts,
+		hint:          adb.GetLanIPv4Hint(),
+		pairStatus:    PairStatus{State: "idle"},
+		serversBefore: map[string]bool{},
+	}
+	s.snapshotServers()
+	return s
+}
+
+// SetEmitter 设置配对进度事件回调（由 Wails 层转发到前端）。
+func (s *Service) SetEmitter(fn func(PairStatus)) {
+	s.pairMu.Lock()
+	s.emit = fn
+	s.pairMu.Unlock()
+}
+
+func (s *Service) Hint() *adb.LanHint { return s.hint }
+
+// GetState 汇总当前配置、已保存无线手机、当前有线设备和配对任务状态。
+func (s *Service) GetState() (*State, error) {
+	cfg, _ := config.LoadReadOnly(s.opts.ConfigPath, nil)
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	st := &State{
+		Version:       s.opts.Version,
+		MicEnabled:    cfg.MicEnabled,
+		ClipboardSync: cfg.ClipboardSync,
+		AdbReady:      fileExists(s.opts.AdbPath),
+		Devices:       []SavedDevice{},
+	}
+	if h := s.hint; h != nil {
+		st.LanHint = h.LocalIP
+		st.LanPrefix = h.Prefix
+		st.LanAlias = h.Alias
+	}
+	for _, d := range cfg.PairedDevices {
+		name := strings.TrimSpace(d.Name)
+		if name == "" {
+			name = strings.TrimSpace(d.Model)
+		}
+		if name == "" {
+			name = d.Address
+		}
+		st.Devices = append(st.Devices, SavedDevice{
+			ID:              d.ID,
+			Name:            name,
+			Model:           d.Model,
+			Release:         d.Release,
+			SDK:             d.SDK,
+			Address:         d.Address,
+			PairedAt:        d.PairedAt,
+			LastConnectedAt: d.LastConnectedAt,
+			Connection:      "wireless",
+			Deletable:       true,
+			Default:         d.Address != "" && d.Address == cfg.LastWirelessAddress,
+		})
+	}
+	if st.AdbReady {
+		for _, d := range adb.GetDevices(s.opts.AdbPath) {
+			if d.State != "device" || d.Wireless {
+				continue
+			}
+			info := adb.GetDeviceInfo(s.opts.AdbPath, d)
+			id := strings.TrimSpace(info.SerialNo)
+			if id == "" {
+				id = d.Serial
+			}
+			name := strings.TrimSpace(info.Model)
+			if name == "" {
+				name = d.Serial
+			}
+			st.Devices = append(st.Devices, SavedDevice{
+				ID:         id,
+				Name:       name,
+				Model:      info.Model,
+				Release:    info.Release,
+				SDK:        info.SDK,
+				Address:    d.Serial,
+				Connection: "usb",
+				Deletable:  false,
+				Default:    false,
+				Online:     true,
+			})
+		}
+	}
+	s.pairMu.Lock()
+	st.Pair = clonePairStatus(s.pairStatus)
+	s.pairMu.Unlock()
+	if st.Pair.State == "" {
+		st.Pair.State = "idle"
+	}
+	return st, nil
+}
+
+// SetFeatures 保存功能开关。更改在下次启动 BorrowMic.exe 时生效。
+func (s *Service) SetFeatures(micEnabled, clipboardSync bool) error {
+	return config.Update(s.opts.ConfigPath, func(c *config.Config) error {
+		c.MicEnabled = micEnabled
+		c.ClipboardSync = clipboardSync
+		return nil
+	})
+}
+
+// DeleteDevice 删除已保存的无线手机；有线设备不落盘，也不能通过此方法删除。
+func (s *Service) DeleteDevice(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("缺少设备标识")
+	}
+	found := false
+	err := config.Update(s.opts.ConfigPath, func(c *config.Config) error {
+		for i, d := range c.PairedDevices {
+			if d.ID != id {
+				continue
+			}
+			found = true
+			removed := d
+			c.PairedDevices = append(c.PairedDevices[:i], c.PairedDevices[i+1:]...)
+			if removed.Address != "" {
+				if c.LastWirelessAddress == removed.Address {
+					c.LastWirelessAddress = ""
+				}
+				if c.LastSerial == removed.Address {
+					c.LastSerial = ""
+				}
+			}
+			return nil
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("未找到该无线设备（可能已被删除）")
+	}
+	return nil
+}
+
+// SetDefaultDevice 把指定无线手机设为默认连接设备（写入 LastWirelessAddress / LastSerial）。
+func (s *Service) SetDefaultDevice(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("缺少设备标识")
+	}
+	return config.Update(s.opts.ConfigPath, func(c *config.Config) error {
+		for _, d := range c.PairedDevices {
+			if d.ID != id {
+				continue
+			}
+			if strings.TrimSpace(d.Address) == "" {
+				return errors.New("该设备没有可用的无线连接地址，请重新配对")
+			}
+			c.LastWirelessAddress = d.Address
+			c.LastSerial = d.Address
+			c.LastMode = "Wireless"
+			return nil
+		}
+		return errors.New("未找到该无线设备（可能已被删除）")
+	})
+}
+
+func (s *Service) requireAdb() error {
+	if !fileExists(s.opts.AdbPath) {
+		return errors.New("缺少 " + s.opts.AdbPath)
+	}
+	return nil
+}
+
+func digitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// StartPair 开始无线配对任务（异步执行，进度通过事件回调推送）。
+func (s *Service) StartPair(pairAddress, code string) error {
+	if err := s.requireAdb(); err != nil {
+		return err
+	}
+	prefix := ""
+	if s.hint != nil {
+		prefix = s.hint.Prefix
+	}
+	addr, err := adb.ParseWirelessAddress(pairAddress, prefix)
+	if err != nil {
+		return err
+	}
+	code = strings.TrimSpace(code)
+	if len(code) != 6 || !digitsOnly(code) {
+		return errors.New("配对码应为手机弹窗显示的 6 位数字")
+	}
+	ctx, err := s.beginJob("pairing", "正在配对："+addr+" ...")
+	if err != nil {
+		return err
+	}
+	go func() {
+		res, err := adb.PairWireless(ctx, s.opts.AdbPath, adb.PairRequest{PairAddress: addr, Code: code, Hint: s.hint}, s.reporter(ctx))
+		s.finishConnectJob(ctx, res, err)
+	}()
+	return nil
+}
+
+// ConnectDevice 在 mDNS 自动连接失败后，用手机“无线调试”主页上的 IP:端口 建立连接并保存。
+func (s *Service) ConnectDevice(address string) error {
+	if err := s.requireAdb(); err != nil {
+		return err
+	}
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return errors.New("请填写手机“无线调试”主页上显示的 IP 地址和端口")
+	}
+	prefix := ""
+	if s.hint != nil {
+		prefix = s.hint.Prefix
+	}
+	parsed, err := adb.ParseWirelessAddress(address, prefix)
+	if err != nil {
+		return err
+	}
+	ctx, err := s.beginJob("connecting", "正在连接："+parsed+" ...")
+	if err != nil {
+		return err
+	}
+	go func() {
+		res, err := adb.ConnectWireless(ctx, s.opts.AdbPath, parsed, s.hint, s.reporter(ctx))
+		s.finishConnectJob(ctx, res, err)
+	}()
+	return nil
+}
+
+// CancelPair 取消当前进行中的配对/连接任务。
+func (s *Service) CancelPair() error {
+	s.pairMu.Lock()
+	cancel := s.pairCancel
+	running := s.pairRunning
+	s.pairMu.Unlock()
+	if running && cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+func (s *Service) beginJob(state, message string) (context.Context, error) {
+	s.pairMu.Lock()
+	defer s.pairMu.Unlock()
+	if s.pairRunning {
+		return nil, errors.New("已有配对或连接任务正在进行，请先取消或等待完成")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.pairCancel = cancel
+	s.pairRunning = true
+	s.pairStatus = PairStatus{State: state, Message: message, Logs: []string{}}
+	snap := clonePairStatus(s.pairStatus)
+	emit := s.emit
+	if emit != nil {
+		go emit(snap)
+	}
+	return ctx, nil
+}
+
+func (s *Service) reporter(ctx context.Context) adb.PairReporter {
+	alive := func() bool { return ctx.Err() == nil }
+	return adb.PairReporter{
+		Stage: func(stage, text string) {
+			if !alive() {
+				return
+			}
+			s.updatePair(func(p *PairStatus) {
+				p.State = stage
+				p.Message = text
+			})
+		},
+		Log: func(text string) {
+			if !alive() || strings.TrimSpace(text) == "" {
+				return
+			}
+			s.updatePair(func(p *PairStatus) { p.Logs = appendLog(p.Logs, text) })
+		},
+		Warn: func(text string) {
+			if !alive() {
+				return
+			}
+			s.updatePair(func(p *PairStatus) { p.Logs = appendLog(p.Logs, "⚠ "+text) })
+		},
+		Ok: func(text string) {
+			if !alive() {
+				return
+			}
+			s.updatePair(func(p *PairStatus) { p.Logs = appendLog(p.Logs, text) })
+		},
+	}
+}
+
+func (s *Service) updatePair(fn func(*PairStatus)) {
+	s.pairMu.Lock()
+	fn(&s.pairStatus)
+	snap := clonePairStatus(s.pairStatus)
+	emit := s.emit
+	s.pairMu.Unlock()
+	if emit != nil {
+		emit(snap)
+	}
+}
+
+func (s *Service) finishJob(state, message string) {
+	s.pairMu.Lock()
+	cancel := s.pairCancel
+	s.pairCancel = nil
+	s.pairRunning = false
+	if cancel != nil {
+		cancel()
+	}
+	s.pairStatus.State = state
+	s.pairStatus.Message = message
+	snap := clonePairStatus(s.pairStatus)
+	emit := s.emit
+	s.pairMu.Unlock()
+	if emit != nil {
+		emit(snap)
+	}
+}
+
+func (s *Service) finishConnectJob(ctx context.Context, res *adb.PairResult, err error) {
+	if err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			s.finishJob("cancelled", "已取消。")
+			return
+		}
+		var pe *adb.PairStageError
+		if errors.As(err, &pe) && pe.NeedConnectAddress {
+			s.finishJob("need_connect", pe.Message)
+			return
+		}
+		s.finishJob("failed", err.Error())
+		return
+	}
+	if res == nil {
+		s.finishJob("failed", "未获取到配对结果")
+		return
+	}
+	uerr := config.Update(s.opts.ConfigPath, func(c *config.Config) error {
+		adb.SavePairedResult(c, res)
+		return nil
+	})
+	if uerr != nil {
+		s.finishJob("failed", "已连接，但保存配置失败："+uerr.Error())
+		return
+	}
+	name := strings.TrimSpace(res.Info.Model)
+	if name == "" {
+		name = res.Address
+	}
+	s.updatePair(func(p *PairStatus) { p.Logs = appendLog(p.Logs, "✓ 已保存到“已保存手机”列表") })
+	s.finishJob("connected", fmt.Sprintf("已连接并保存：%s（%s）", name, res.Address))
+}
+
+func appendLog(logs []string, line string) []string {
+	logs = append(logs, line)
+	if len(logs) > maxPairLogs {
+		logs = logs[len(logs)-maxPairLogs:]
+	}
+	return logs
+}
+
+func clonePairStatus(p PairStatus) PairStatus {
+	out := p
+	if p.Logs != nil {
+		out.Logs = append([]string(nil), p.Logs...)
+	} else {
+		out.Logs = []string{}
+	}
+	return out
+}
+
+func fileExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+// snapshotServers 记录界面启动前是否已有 15037 ADB server 及活动会话，供退出时只清理本次临时拉起的 server。
+func (s *Service) snapshotServers() {
+	s.serverMu.Lock()
+	defer s.serverMu.Unlock()
+	if s.opts.LockPath != "" {
+		s.lockWasActive = session.InspectLock(s.opts.LockPath).Active
+	}
+	s.serversBefore = map[string]bool{}
+	s.snapshotTaken = true
+	if !fileExists(s.opts.AdbPath) {
+		return
+	}
+	for _, p := range adb.GetAdbServerProcesses(s.opts.AdbPath, adb.ServerPort) {
+		s.serversBefore[fmt.Sprintf("%d:%d", p.ID, p.StartTimeUtcTicks)] = true
+	}
+}
+
+// Shutdown 在设置窗口退出前调用：取消配对任务，并清理本次界面自己临时拉起的专用 ADB server。
+func (s *Service) Shutdown() {
+	s.pairMu.Lock()
+	cancel := s.pairCancel
+	running := s.pairRunning
+	s.pairMu.Unlock()
+	if running && cancel != nil {
+		cancel()
+	}
+
+	s.serverMu.Lock()
+	defer s.serverMu.Unlock()
+	if s.shutdownDone {
+		return
+	}
+	s.shutdownDone = true
+	if !s.snapshotTaken || s.lockWasActive || len(s.serversBefore) > 0 {
+		return
+	}
+	if s.opts.LockPath != "" && session.InspectLock(s.opts.LockPath).Active {
+		return
+	}
+	if !fileExists(s.opts.AdbPath) {
+		return
+	}
+	for _, p := range adb.GetAdbServerProcesses(s.opts.AdbPath, adb.ServerPort) {
+		key := fmt.Sprintf("%d:%d", p.ID, p.StartTimeUtcTicks)
+		if s.serversBefore[key] || !win.IsProcessAlive(uint32(p.ID)) {
+			continue
+		}
+		_ = win.TerminatePID(uint32(p.ID))
+		deadline := time.Now().Add(time.Second)
+		for win.IsProcessAlive(uint32(p.ID)) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}

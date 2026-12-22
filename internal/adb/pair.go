@@ -1,6 +1,7 @@
 package adb
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -245,7 +246,294 @@ func sameHostCandidates(candidates []string, pairAddr string) []string {
 	return matched
 }
 
-func InvokeWirelessPair(adbPath string, cfg *config.Config, save func(*config.Config) error, con *console.Console) error {
+// PairReporter 接收无线配对各阶段的进度与日志回调；所有字段均可为 nil。
+type PairReporter struct {
+	Stage func(stage, text string)
+	Log   func(text string)
+	Warn  func(text string)
+	Ok    func(text string)
+}
+
+func (r PairReporter) stage(stage, text string) {
+	if r.Stage != nil {
+		r.Stage(stage, text)
+	}
+}
+
+func (r PairReporter) log(text string) {
+	if r.Log != nil && text != "" {
+		r.Log(text)
+	}
+}
+
+func (r PairReporter) warn(text string) {
+	if r.Warn != nil && text != "" {
+		r.Warn(text)
+	}
+}
+
+func (r PairReporter) ok(text string) {
+	if r.Ok != nil && text != "" {
+		r.Ok(text)
+	}
+}
+
+type PairRequest struct {
+	PairAddress    string
+	Code           string
+	ConnectAddress string
+	Hint           *LanHint
+}
+
+type PairResult struct {
+	Address string
+	Info    DeviceInfo
+}
+
+// PairStageError 携带配对失败所处阶段；NeedConnectAddress 表示配对已成功，但需要用户填写无线调试主页上的连接地址。
+type PairStageError struct {
+	Stage              string
+	NeedConnectAddress bool
+	Message            string
+	AllCandidates      int
+	SameHostCandidates int
+}
+
+func (e *PairStageError) Error() string { return e.Message }
+
+var rePaired = regexp.MustCompile(`(?i)Successfully paired`)
+
+const pairNeedConnectMessage = "没找到刚配对的 mDNS 服务（可能稍后才广播），请手动填写手机“无线调试”主页上显示的 IP 地址和端口（不是上面的配对端口）。"
+
+// PairWireless 执行非交互的无线 ADB 配对：校验地址 → adb pair → 等待 → 同 IP mDNS 自动连接 →（可选）手动连接地址兜底。
+func PairWireless(ctx context.Context, adbPath string, req PairRequest, rep PairReporter) (*PairResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hint := req.Hint
+	if hint == nil {
+		hint = GetLanIPv4Hint()
+	}
+	prefix := ""
+	if hint != nil {
+		prefix = hint.Prefix
+	}
+	addr, err := ParseWirelessAddress(req.PairAddress, prefix)
+	if err != nil {
+		return nil, &PairStageError{Stage: "address", Message: err.Error()}
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		return nil, &PairStageError{Stage: "pair", Message: "未输入配对码，已取消。"}
+	}
+	rep.stage("pairing", "正在配对："+addr+" ...")
+	out, _, runErr := RunContext(ctx, adbPath, "pair", addr, code)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	text := strings.TrimSpace(out)
+	rep.log(text)
+	pairOK := runErr == nil && rePaired.MatchString(text)
+	if !pairOK {
+		return nil, &PairStageError{Stage: "pair", Message: "配对失败；请确认配对地址、6 位配对码与手机弹窗一致，且手机仍停留在无线调试页（部分机型需打开“无线调试”开关，不要关闭）。"}
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(900 * time.Millisecond):
+	}
+	rep.stage("discovering", "正在查找配对手机的服务……")
+	allCandidates := findMdnsCandidatesContext(ctx, adbPath)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	candidates := sameHostCandidates(allCandidates, addr)
+	if len(allCandidates) > 0 && len(candidates) == 0 {
+		rep.warn("发现 mDNS 候选，但 IP 与配对手机不一致；为避免连到其他手机，已跳过自动连接。")
+	}
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		rep.stage("connecting", "正在连接："+cand+" ...")
+		out, _, _ := RunContext(ctx, adbPath, "connect", cand)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		rep.log(strings.TrimSpace(out))
+		if reConnected.MatchString(out) {
+			return finishPairConnect(adbPath, cand, rep), nil
+		}
+	}
+	if strings.TrimSpace(req.ConnectAddress) != "" {
+		return ConnectWireless(ctx, adbPath, req.ConnectAddress, hint, rep)
+	}
+	msg := pairNeedConnectMessage
+	if len(allCandidates) > 0 && len(candidates) == 0 {
+		msg = "没有找到与配对地址同一 IP 的 mDNS 连接服务；请手动填写手机“无线调试”主页上显示的 IP 地址和端口（不是上面的配对端口）。"
+	}
+	return nil, &PairStageError{
+		Stage:              "connect",
+		NeedConnectAddress: true,
+		Message:            msg,
+		AllCandidates:      len(allCandidates),
+		SameHostCandidates: len(candidates),
+	}
+}
+
+// ConnectWireless 使用手机“无线调试”主页上的 IP:端口 建立连接，并返回设备信息。
+func ConnectWireless(ctx context.Context, adbPath, rawAddr string, hint *LanHint, rep PairReporter) (*PairResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	prefix := ""
+	if hint != nil {
+		prefix = hint.Prefix
+	}
+	addr, err := ParseWirelessAddress(rawAddr, prefix)
+	if err != nil {
+		return nil, &PairStageError{Stage: "connect", NeedConnectAddress: true, Message: err.Error()}
+	}
+	rep.stage("connecting", "正在连接："+addr+" ...")
+	out, _, _ := RunContext(ctx, adbPath, "connect", addr)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	rep.log(strings.TrimSpace(out))
+	if !reConnected.MatchString(out) {
+		return nil, &PairStageError{Stage: "connect", NeedConnectAddress: true, Message: "连接失败；请确认手机仍停留在“无线调试”页面并检查 IP/端口。"}
+	}
+	return finishPairConnect(adbPath, addr, rep), nil
+}
+
+func finishPairConnect(adbPath, addr string, rep PairReporter) *PairResult {
+	info := resolveConnectedInfo(adbPath, addr)
+	rep.stage("connected", "已连接："+addr)
+	rep.ok("已连接无线设备：" + addr)
+	return &PairResult{Address: addr, Info: info}
+}
+
+// resolveConnectedInfo 在刚连上的设备中查找并读取 getprop；找不到时至少保留连接地址。
+func resolveConnectedInfo(adbPath, addr string) DeviceInfo {
+	devices := GetDevices(adbPath)
+	var target *Device
+	for i := range devices {
+		if devices[i].State == "device" && devices[i].Serial == addr {
+			target = &devices[i]
+			break
+		}
+	}
+	if target == nil {
+		var ready []Device
+		for _, d := range devices {
+			if d.State == "device" && d.Wireless {
+				ready = append(ready, d)
+			}
+		}
+		// mock / 部分机型 connect 后设备序列号是 mDNS 名而非输入的 IP:端口
+		if len(ready) == 1 {
+			target = &ready[0]
+		}
+	}
+	if target == nil {
+		return DeviceInfo{Serial: addr, Wireless: true}
+	}
+	info := GetDeviceInfo(adbPath, *target)
+	if info.Serial == "" {
+		info.Serial = addr
+	}
+	info.Wireless = true
+	return info
+}
+
+// SavePairedResult 把一次成功的无线连接写入配置的已保存手机列表，并更新最近连接的无线地址。
+func SavePairedResult(c *config.Config, res *PairResult) {
+	if c == nil || res == nil {
+		return
+	}
+	addr := strings.TrimSpace(res.Address)
+	id := strings.TrimSpace(res.Info.SerialNo)
+	if id == "" {
+		id = addr
+	}
+	now := time.Now().Format("2006-01-02 15:04:05")
+	for i := range c.PairedDevices {
+		d := &c.PairedDevices[i]
+		if d.ID == id || (addr != "" && d.Address == addr) {
+			if d.ID == "" {
+				d.ID = id
+			}
+			if res.Info.Model != "" {
+				d.Model = res.Info.Model
+			}
+			if res.Info.Release != "" {
+				d.Release = res.Info.Release
+			}
+			if res.Info.SDK != 0 {
+				d.SDK = res.Info.SDK
+			}
+			if addr != "" {
+				d.Address = addr
+			}
+			if strings.TrimSpace(d.Name) == "" {
+				if d.Model != "" {
+					d.Name = d.Model
+				} else {
+					d.Name = "手机"
+				}
+			}
+			if d.PairedAt == "" {
+				d.PairedAt = now
+			}
+			d.LastConnectedAt = now
+			if addr != "" {
+				c.LastWirelessAddress = addr
+				c.LastSerial = addr
+			}
+			return
+		}
+	}
+	name := res.Info.Model
+	if strings.TrimSpace(name) == "" {
+		name = "手机"
+	}
+	dev := config.PairedDevice{
+		ID:              id,
+		Name:            name,
+		Model:           res.Info.Model,
+		Release:         res.Info.Release,
+		SDK:             res.Info.SDK,
+		Address:         addr,
+		PairedAt:        now,
+		LastConnectedAt: now,
+	}
+	c.PairedDevices = append(c.PairedDevices, dev)
+	if addr != "" {
+		c.LastWirelessAddress = addr
+		c.LastSerial = addr
+	}
+}
+
+func consolePairReporter(con *console.Console) PairReporter {
+	return PairReporter{
+		Stage: func(stage, text string) {
+			if text != "" {
+				con.Color(text, console.AttrDarkGray)
+			}
+		},
+		Log: func(text string) {
+			if text != "" {
+				con.Plain(text)
+			}
+		},
+		Warn: func(text string) { con.Warn(text) },
+		Ok:   func(text string) { con.Ok(text) },
+	}
+}
+
+// InvokeWirelessPair 是命令行 -Pair 的交互向导，复用 PairWireless / ConnectWireless。
+// update 用于只更新配置中的连接相关字段（通过 config.Update 原子合并），不覆盖设置页改动。
+func InvokeWirelessPair(adbPath string, update func(func(*config.Config)) error, con *console.Console) error {
 	con.Title("无线 ADB 配对向导")
 	con.Plain("请先在手机上打开：开发者选项 → 无线调试（保持该页面打开，后面要输入手机显示的配对地址和配对码）。")
 	con.Plain("1) 点“使用配对码配对设备”，手机会显示配对地址（IP:端口）和 6 位配对码。")
@@ -266,67 +554,42 @@ func InvokeWirelessPair(adbPath string, cfg *config.Config, save func(*config.Co
 		return errors.New("未输入配对码，已取消。")
 	}
 	con.Plain("")
-	con.Color("正在配对："+addr+" ...", console.AttrDarkGray)
-	out, _, runErr := Run(adbPath, "pair", addr, code)
-	text := strings.TrimSpace(out)
-	if text != "" {
-		con.Plain(text)
-	}
-	pairOK := false
-	if runErr == nil && regexp.MustCompile(`(?i)Successfully paired`).MatchString(text) {
-		pairOK = true
-	}
-	if !pairOK {
-		return errors.New("配对失败；请确认配对地址、6 位配对码与手机弹窗一致，且手机仍停留在无线调试页（部分机型需打开“无线调试”开关，不要关闭）。")
-	}
-	time.Sleep(900 * time.Millisecond)
-	connected := false
-	allCandidates := FindMdnsCandidates(adbPath)
-	candidates := sameHostCandidates(allCandidates, addr)
-	if len(allCandidates) > 0 && len(candidates) == 0 {
-		con.Warn("发现 mDNS 候选，但 IP 与配对手机不一致；为避免连到其他手机，已跳过自动连接。")
-	}
-	for _, cand := range candidates {
-		out, _, _ := Run(adbPath, "connect", cand)
-		if t := strings.TrimSpace(out); t != "" {
-			con.Plain(t)
-		}
-		if reConnected.MatchString(out) {
-			cfg.LastWirelessAddress = cand
-			if err := save(cfg); err != nil {
-				return err
-			}
-			con.Ok("已连接无线设备并保存地址：" + cand)
-			connected = true
-			break
-		}
-	}
-	if !connected {
-		con.Plain("")
-		if len(allCandidates) > 0 && len(candidates) == 0 {
-			con.Plain("没有找到与配对地址同一 IP 的 mDNS 连接服务；请手动填写手机“无线调试”主页上显示的 IP 地址和端口（不是上面的配对端口）。")
-		} else {
-			con.Plain("没找到刚配对的 mDNS 服务（可能稍后才广播），下面手动填写手机“无线调试”主页上显示的 IP 地址和端口（不是上面的配对端口）。")
-		}
-		connAddr, err := ReadWirelessAddress("连接地址", true, hint, con)
-		if err != nil {
+
+	ctx := context.Background()
+	rep := consolePairReporter(con)
+	res, err := PairWireless(ctx, adbPath, PairRequest{PairAddress: addr, Code: code, Hint: hint}, rep)
+	if err != nil {
+		var pe *PairStageError
+		if !errors.As(err, &pe) || !pe.NeedConnectAddress {
 			return err
 		}
-		if connAddr != "" {
-			out, _, _ := Run(adbPath, "connect", connAddr)
-			con.Plain(strings.TrimSpace(out))
-			if reConnected.MatchString(out) {
-				cfg.LastWirelessAddress = connAddr
-				if err := save(cfg); err != nil {
+		con.Plain("")
+		con.Plain(pe.Message)
+		connAddr, readErr := ReadWirelessAddress("连接地址", true, hint, con)
+		if readErr != nil {
+			return readErr
+		}
+		if connAddr == "" {
+			con.Color("已跳过。稍后启动主程序时仍会自动查找无线设备。", console.AttrDarkGray)
+			res = nil
+		} else {
+			res, err = ConnectWireless(ctx, adbPath, connAddr, hint, rep)
+			if err != nil {
+				if errors.Is(err, context.Canceled) {
 					return err
 				}
-				con.Ok("已连接无线设备并保存地址：" + connAddr)
-			} else {
-				con.Warn("连接失败；请确认手机仍停留在“无线调试”页面并检查 IP/端口。")
+				con.Warn(err.Error())
+				res = nil
 			}
-		} else {
-			con.Color("已跳过。稍后启动主程序时仍会自动查找无线设备。", console.AttrDarkGray)
 		}
+	}
+	if res != nil {
+		if update != nil {
+			if err := update(func(c *config.Config) { SavePairedResult(c, res) }); err != nil {
+				return err
+			}
+		}
+		con.Ok("已连接无线设备并保存地址：" + res.Address)
 	}
 	con.Plain("")
 	con.Ok("配对流程结束。现在可以双击 BorrowMic.exe 开始使用。")
