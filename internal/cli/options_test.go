@@ -7,8 +7,28 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Mode != "Auto" || o.Source != "mic" || o.Codec != "opus" || o.BitRate != 128 || o.BufferMs != 50 || o.WaitSec != 25 || o.ReconnectSec != 60 || !o.PauseOnError {
+	if o.Mode != "Auto" || o.Source != "mic" || o.Codec != "opus" || o.BitRate != 128 || o.BufferMs != 50 || o.WaitSec != 25 || o.ReconnectSec != 60 || !o.PauseOnError || o.Clipboard || o.NoClipboard {
 		t.Fatalf("unexpected defaults: %+v", o)
+	}
+}
+
+func TestClipboardFlags(t *testing.T) {
+	o, err := Parse([]string{"-Clipboard"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.Clipboard || o.NoClipboard {
+		t.Fatalf("unexpected clipboard flags: %+v", o)
+	}
+	o, err = Parse([]string{"-NoClipboard"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Clipboard || !o.NoClipboard {
+		t.Fatalf("unexpected clipboard flags: %+v", o)
+	}
+	if _, err := Parse([]string{"-Clipboard", "-NoClipboard"}); err == nil {
+		t.Fatal("expected error for -Clipboard with -NoClipboard")
 	}
 }
 
@@ -46,6 +66,7 @@ func TestParseFlags(t *testing.T) {
 func TestParseValidation(t *testing.T) {
 	cases := [][]string{
 		{"-ScreenOff", "-KeepAwake"},
+		{"-Clipboard", "-NoClipboard"},
 		{"-BitRate", "300"},
 		{"-Codec", "mp3"},
 		{"-WaitSec", "-1"},

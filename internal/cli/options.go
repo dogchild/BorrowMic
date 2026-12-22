@@ -20,6 +20,8 @@ type Options struct {
 	Probe           bool
 	Status          bool
 	RestoreAudio    bool
+	Clipboard       bool
+	NoClipboard     bool
 	ScreenOff       bool
 	KeepAwake       bool
 	NoSwitchDefault bool
@@ -58,6 +60,8 @@ func Usage() string {
   -Probe                     虚拟声卡回环探测
   -Status                    查看运行状态
   -RestoreAudio              恢复默认录音设备
+  -Clipboard                 仅运行剪贴板双向同步（不采集麦克风，可单独常驻）
+  -NoClipboard               本次不启动剪贴板同步（默认随借麦自动启动，也可在 config.json 设置 ClipboardSync=false）
   -NoSwitchDefault           不自动切换默认录音，也不设置按应用输出路由
   -ScreenOff                 实验性：启动后让手机熄屏
   -KeepAwake                 实验性：模拟用户活动防止自动锁屏
@@ -74,6 +78,8 @@ func Parse(args []string) (Options, error) {
 		"probe":           &opts.Probe,
 		"status":          &opts.Status,
 		"restoreaudio":    &opts.RestoreAudio,
+		"clipboard":       &opts.Clipboard,
+		"noclipboard":     &opts.NoClipboard,
 		"screenoff":       &opts.ScreenOff,
 		"keepawake":       &opts.KeepAwake,
 		"noswitchdefault": &opts.NoSwitchDefault,
@@ -235,6 +241,9 @@ func (o *Options) Validate() error {
 	}
 	if o.ScreenOff && o.KeepAwake {
 		return fmt.Errorf("不能同时使用 -ScreenOff 和 -KeepAwake：前者熄屏，后者保持屏幕点亮。")
+	}
+	if o.Clipboard && o.NoClipboard {
+		return fmt.Errorf("不能同时使用 -Clipboard 和 -NoClipboard：前者仅运行剪贴板同步，后者关闭剪贴板同步。")
 	}
 	return nil
 }

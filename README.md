@@ -8,6 +8,7 @@ BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风使�
 - 支持 USB 有线 ADB 和局域网无线 ADB，断线后可自动等待重连。
 - 使用便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
 - 复用本机已有的虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`；两者都不存在时会提示安装 VB-CABLE。运行期间只临时切换默认录音，退出时恢复原默认录音。
+- 可在借麦运行时附带手机 ↔ 电脑双向剪贴板同步（纯文本）；默认随借麦自动启动，也可用 `-Clipboard` 单独运行，或用 `-NoClipboard` 关闭。手机端无需安装 App。
 - 正常退出或强制关闭时，通过 Windows Job Object 自动结束 scrcpy 和本工具专用 ADB server。
 - 一个 `BorrowMic.exe` 即可运行，附带使用相对路径的无线配对和音频恢复 CMD 脚本。
 
@@ -74,6 +75,8 @@ scrcpy.exe（Opus 音频）
 | `-Status` | 只读查看设备、音频端点、配置与运行诊断 |
 | `-RestoreAudio` | 恢复上次保存的默认录音设备 |
 | `-Probe` | 探测可用的虚拟声卡回环（需要 ffmpeg） |
+| `-Clipboard` | 仅运行手机 ↔ 电脑剪贴板双向同步（不采集麦克风，可单独常驻） |
+| `-NoClipboard` | 本次借麦会话不启动剪贴板同步（也可在 `config.json` 设 `ClipboardSync=false`） |
 | `-Source <来源>` | 指定 Android 音频源，默认 `mic` |
 | `-ReconnectSec <秒>` | 断线后自动重连等待时间，默认 `60`，`0` 关闭 |
 | `-PauseOnError=false` | 出错退出时不等待按 Enter（默认开启出错暂停） |
@@ -88,8 +91,9 @@ scrcpy.exe（Opus 音频）
 
 ## 注意事项
 
-- 使用 `-ScreenOff` / `-KeepAwake` 等带控制通道的功能时，部分厂商可能还要求打开“USB 调试（安全设置）”。
-- 部分 Android 厂商系统在锁屏/解锁时会重启 adbd，导致无线 ADB 短暂断开；程序默认会等待设备重连并自动重启音频采集。
+- 剪贴板同步只同步纯文本，且需要手机处于解锁亮屏状态：锁屏/息屏时 Android 会禁止读取手机剪贴板，「手机 → 电脑」不会同步（原版 scrcpy 同样如此）；这不是故障。
+- `-ScreenOff` / `-KeepAwake` 等带控制通道的功能，以及部分厂商系统使用剪贴板同步/控制通道时，可能还要求打开“USB 调试（安全设置）”。
+- 部分 Android 厂商系统在锁屏/解锁时会重启 adbd，导致无线 ADB 短暂断开；程序默认会等待设备重连并自动重启音频采集（以及剪贴板同步）。
 - 程序只修改默认录音设备，不修改系统默认播放设备；退出时会把默认录音恢复为运行前的设备。
 - 手动调用 `scrcpy\adb.exe` 时请设置 `ANDROID_ADB_SERVER_PORT=15037` 和 `ADB_MDNS_AUTO_CONNECT=0`，避免影响或连接到其他 ADB server。
 

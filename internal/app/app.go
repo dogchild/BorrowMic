@@ -89,6 +89,17 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 		}
 		return 0
 	}
+	if opts.Clipboard {
+		clipCtx, stopClip := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stopClip()
+		exitCode = runClipboardOnly(clipCtx, opts, paths, cfg, save, con)
+		stopClip()
+		if exitCode == 0 {
+			con.Plain("")
+			con.Color("已停止。", console.AttrCyan)
+		}
+		return exitCode
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -233,6 +244,21 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)
 	con.Plain("")
 
+	clipRunner := &clipboardRunner{
+		con:     con,
+		paths:   paths,
+		enabled: cfg.ClipboardSync && !opts.NoClipboard,
+	}
+	if opts.NoClipboard {
+		con.Color("  已指定 -NoClipboard：本次不启动剪贴板同步。", console.AttrDarkGray)
+	} else if !cfg.ClipboardSync {
+		con.Color("  配置文件 ClipboardSync=false：本次不启动剪贴板同步。", console.AttrDarkGray)
+	} else {
+		con.Color("  剪贴板同步：随借麦自动启动（手机 ↔ 电脑双向同步，手机需解锁亮屏；可用 -NoClipboard 关闭）。", console.AttrDarkGray)
+	}
+	defer clipRunner.stop()
+	clipRunner.start(ctx, device.Serial)
+
 	for {
 		if serverGuard != nil {
 			serverGuard.verify(paths, con)
@@ -260,6 +286,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 		// 退出码 2 = 设备连接断开（adb 掉线 / 设备端 adbd 重启）。
 		// 小米 HyperOS 等系统在锁屏 / 解锁时会重启 adbd，导致一次短暂断开；这里等设备回来后自动重启采音。
 		if code == 2 && opts.ReconnectSec > 0 {
+			clipRunner.stop()
 			con.Warn("与手机的连接已断开（scrcpy 退出码 2）。")
 			con.Plain("  小米 HyperOS 等系统在锁屏 / 解锁时会重启 adbd，ADB 会短暂断开一下；不是麦克风异常。")
 			con.Color(fmt.Sprintf("  正在等待设备重连并自动恢复采音（最多 %d 秒，按 Ctrl+C 停止）……", opts.ReconnectSec), console.AttrYellow)
@@ -290,6 +317,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 					return fail(err.Error())
 				}
 				con.Ok(fmt.Sprintf("设备已重新连接：%s，继续采音。", device.Serial))
+				clipRunner.start(ctx, device.Serial)
 				continue
 			}
 			con.Bad(fmt.Sprintf("等待 %d 秒后设备仍未重新连接。", opts.ReconnectSec))
