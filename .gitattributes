@@ -1,0 +1,12 @@
+# Keep project text files consistent across Windows and Linux checkouts.
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+*.ps1 text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.cmd text eol=crlf
+
+# Keep the bundled upstream scrcpy portable files byte-for-byte intact.
+scrcpy/** -text
