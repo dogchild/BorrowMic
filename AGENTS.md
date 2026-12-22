@@ -6,7 +6,7 @@
 
 PhoneMic 是把 Android 11+ 手机当作 Windows 电脑麦克风的本地工具：
 
-- 手机端不安装 App、不使用浏览器或扫码页面；通过 `scrcpy\` 中的 scrcpy v5.1（便携包，含 `adb.exe`、`scrcpy-server`）临时启动服务端，以 shell 身份调用 Android `AudioRecord` 采集音频。
+- 手机端不安装 App、不使用浏览器或扫码页面；通过 `scrcpy\` 中的 scrcpy 便携版（含 `adb.exe`、`scrcpy-server`）临时启动服务端，以 shell 身份调用 Android `AudioRecord` 采集音频。
 - 电脑端是纯 Go 单可执行文件 `PhoneMic.exe`（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗。
 - 支持 USB 有线 ADB 和局域网无线 ADB；复用本机已有的虚拟声卡（优先 `Steam Streaming Microphone`，其次 `VB-CABLE`），不安装驱动；两者都不存在时提示用户自行安装 VB-CABLE。
 - 运行时只临时切换默认录音（Capture），不修改系统默认播放（Render）；把 `scrcpy.exe` 的输出按应用路由到虚拟输出端，退出时恢复原默认录音。
