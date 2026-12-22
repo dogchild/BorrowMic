@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +24,7 @@ func clipboardServerPath(p Paths) string {
 	return filepath.Join(p.ScrcpyDir, "scrcpy-server")
 }
 
-func clipboardReporter(con *console.Console) clipbridge.Reporter {
+func clipboardReporter(con *console.Console, toPhoneReady func() bool) clipbridge.Reporter {
 	return clipbridge.Reporter{
 		Info: func(text string) {
 			con.Ok("剪贴板：" + text)
@@ -32,6 +33,9 @@ func clipboardReporter(con *console.Console) clipbridge.Reporter {
 			con.Warn("剪贴板：" + text)
 		},
 		Event: func(ev clipbridge.Event) {
+			if !shouldReportClipboardEvent(ev, toPhoneReady) {
+				return
+			}
 			dir := "电脑 → 手机"
 			if ev.Direction == clipbridge.FromPhone {
 				dir = "手机 → 电脑"
@@ -43,6 +47,43 @@ func clipboardReporter(con *console.Console) clipbridge.Reporter {
 			con.Color(fmt.Sprintf("  [剪贴板] %s（%d 字%s）", dir, ev.Chars, suffix), console.AttrDarkGray)
 		},
 	}
+}
+
+func shouldReportClipboardEvent(ev clipbridge.Event, toPhoneReady func() bool) bool {
+	if ev.Direction != clipbridge.ToPhone || toPhoneReady == nil {
+		return true
+	}
+	return toPhoneReady()
+}
+
+// clipboardScreenReady 根据 dumpsys 输出判断手机是否处于亮屏且解锁状态。
+// 只识别明确字段；输出缺失或无法解析时返回 true，避免在未知机型上吞掉正常提示。
+func clipboardScreenReady(out string) bool {
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "mWakefulness=") {
+			if strings.TrimSpace(strings.TrimPrefix(line, "mWakefulness=")) != "Awake" {
+				return false
+			}
+		}
+		if strings.Contains(line, "mKeyguardShowing=true") || strings.Contains(line, "mDreamingLockscreen=true") {
+			return false
+		}
+	}
+	return true
+}
+
+// clipboardToPhoneReady 查询设备当前是否亮屏并解锁，用于避免锁屏时打印误导性的“电脑 → 手机”成功日志。
+func clipboardToPhoneReady(adbPath, serial string) bool {
+	if serial == "" {
+		return true
+	}
+	out, _, err := adb.Run(adbPath, "-s", serial, "shell",
+		"dumpsys power | grep mWakefulness=; dumpsys window | grep -E 'mKeyguardShowing=|mDreamingLockscreen='")
+	if err != nil {
+		return true
+	}
+	return clipboardScreenReady(out)
 }
 
 // clipboardRunner 管理随主采音会话生命周期运行的剪贴板同步。
@@ -73,7 +114,9 @@ func (r *clipboardRunner) start(parent context.Context, serial string) {
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		rep := clipboardReporter(r.con)
+		rep := clipboardReporter(r.con, func() bool {
+			return clipboardToPhoneReady(r.paths.Adb, serial)
+		})
 		fastFailures := 0
 		for {
 			started := time.Now()
@@ -157,7 +200,6 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 		printAdbReady()
 	}
 
-	rep := clipboardReporter(con)
 	fastFailures := 0
 	for {
 		if ctx.Err() != nil {
@@ -196,15 +238,19 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 			return fail(err.Error())
 		}
 
-		con.Plain("  剪贴板同步运行中：手机解锁亮屏时，在手机或电脑上复制文字会自动同步到另一端（锁屏/息屏时 Android 禁止读取手机剪贴板，手机 → 电脑不会同步）。按 Ctrl+C 停止。")
+		con.Plain("  剪贴板同步运行中：仅在手机亮屏并解锁时双向同步。按 Ctrl+C 停止。")
 		con.Plain("")
 
+		serial := device.Serial
+		rep := clipboardReporter(con, func() bool {
+			return clipboardToPhoneReady(paths.Adb, serial)
+		})
 		started := time.Now()
 		err = clipbridge.Run(ctx, clipbridge.Options{
 			AdbPath:    paths.Adb,
 			AdbDir:     paths.ScrcpyDir,
 			ScrcpyPath: paths.Scrcpy,
-			Serial:     device.Serial,
+			Serial:     serial,
 			ServerPath: serverPath,
 		}, winclip.System{}, rep)
 		if ctx.Err() != nil {

@@ -60,8 +60,8 @@ func Usage() string {
   -Probe                     虚拟声卡回环探测
   -Status                    查看运行状态
   -RestoreAudio              恢复默认录音设备
-  -Clipboard                 仅运行剪贴板双向同步（不采集麦克风，可单独常驻）
-  -NoClipboard               本次不启动剪贴板同步（默认随借麦自动启动，也可在 config.json 设置 ClipboardSync=false）
+  -Clipboard                 仅运行剪贴板双向同步（仅在手机亮屏并解锁时可用，不采集麦克风，可单独常驻）
+  -NoClipboard               本次不启动剪贴板同步（默认随借麦自动启动，仅手机亮屏并解锁时双向同步；也可在 config.json 设置 ClipboardSync=false）
   -NoSwitchDefault           不自动切换默认录音，也不设置按应用输出路由
   -ScreenOff                 实验性：启动后让手机熄屏
   -KeepAwake                 实验性：模拟用户活动防止自动锁屏

@@ -254,7 +254,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 	} else if !cfg.ClipboardSync {
 		con.Color("  配置文件 ClipboardSync=false：本次不启动剪贴板同步。", console.AttrDarkGray)
 	} else {
-		con.Color("  剪贴板同步：随借麦自动启动（手机 ↔ 电脑双向同步，手机需解锁亮屏；可用 -NoClipboard 关闭）。", console.AttrDarkGray)
+		con.Color("  剪贴板同步：随借麦自动启动（仅在手机亮屏并解锁时双向同步；可用 -NoClipboard 关闭）。", console.AttrDarkGray)
 	}
 	defer clipRunner.stop()
 	clipRunner.start(ctx, device.Serial)
