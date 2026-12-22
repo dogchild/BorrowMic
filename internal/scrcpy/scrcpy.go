@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"phonemic/internal/audio"
-	"phonemic/internal/console"
-	"phonemic/internal/win"
+	"borrowmic/internal/audio"
+	"borrowmic/internal/console"
+	"borrowmic/internal/win"
 )
 
 type Options struct {

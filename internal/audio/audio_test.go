@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"phonemic/internal/console"
+	"borrowmic/internal/console"
 )
 
 func TestWaitForDefaultIDsPollsUntilAllMatch(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"phonemic/internal/win"
+	"borrowmic/internal/win"
 )
 
 func TestParseDevicesOutput(t *testing.T) {

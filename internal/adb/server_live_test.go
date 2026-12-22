@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"phonemic/internal/win"
+	"borrowmic/internal/win"
 )
 
 func TestLiveInitializeAdbServer(t *testing.T) {
-	if os.Getenv("PHONEMIC_LIVE_ADB_TEST") == "" {
-		t.Skip("set PHONEMIC_LIVE_ADB_TEST=1 to run live adb server tests")
+	if os.Getenv("BORROWMIC_LIVE_ADB_TEST") == "" {
+		t.Skip("set BORROWMIC_LIVE_ADB_TEST=1 to run live adb server tests")
 	}
 	wd, err := os.Getwd()
 	if err != nil {

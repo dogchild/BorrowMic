@@ -41,7 +41,7 @@ func DefaultOptions() Options {
 }
 
 func Usage() string {
-	return strings.TrimSpace(`用法：PhoneMic.exe [参数]
+	return strings.TrimSpace(`用法：BorrowMic.exe [参数]
 
 常用参数：
   -Mode Auto|Usb|Wireless   连接模式，默认 Auto

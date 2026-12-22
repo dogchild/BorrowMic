@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"phonemic/internal/config"
-	"phonemic/internal/console"
+	"borrowmic/internal/config"
+	"borrowmic/internal/console"
 )
 
 var (
@@ -93,7 +93,7 @@ func TestVirtualPairLoopback(ctx context.Context, pair Pair) ProbeResult {
 	if ffmpeg == "" {
 		return ProbeResult{Passed: false, Detail: "未找到 ffmpeg，无法做回环探测"}
 	}
-	tmp, err := os.MkdirTemp("", "phone-mic-probe-*")
+	tmp, err := os.MkdirTemp("", "borrowmic-probe-*")
 	if err != nil {
 		return ProbeResult{Passed: false, Detail: err.Error()}
 	}

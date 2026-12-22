@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"phonemic/internal/console"
+	"borrowmic/internal/console"
 )
 
 type Config struct {

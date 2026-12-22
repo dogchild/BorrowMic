@@ -1,6 +1,6 @@
-# PhoneMic（手机当话筒）
+# BorrowMic（借麦）
 
-把 Android 11+ 手机当作 Windows 电脑麦克风使用的本地工具。手机端无需安装 App；电脑端是纯 Go 单文件程序 `PhoneMic.exe`，通过 scrcpy 采集手机音频，并复用本机已有的虚拟声卡，让会议、录音软件可以直接把手机当作麦克风输入。
+BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风使用的本地工具。手机端无需安装 App；电脑端是纯 Go 单文件程序 `BorrowMic.exe`，通过 scrcpy 采集手机音频，并复用本机已有的虚拟声卡，让会议、录音软件可以直接把手机当作麦克风输入。
 
 ## 功能特点
 
@@ -9,7 +9,7 @@
 - 使用便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
 - 复用本机已有的虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`；两者都不存在时会提示安装 VB-CABLE。运行期间只临时切换默认录音，退出时恢复原默认录音。
 - 正常退出或强制关闭时，通过 Windows Job Object 自动结束 scrcpy 和本工具专用 ADB server。
-- 一个 `PhoneMic.exe` 即可运行，附带无线配对和音频恢复快捷方式。
+- 一个 `BorrowMic.exe` 即可运行，附带无线配对和音频恢复快捷方式。
 
 ## 工作原理
 
@@ -35,13 +35,13 @@ scrcpy.exe（Opus 音频）
 - scrcpy Windows x64 便携版，放在项目根目录的 `scrcpy\`
 - 虚拟声卡端点：优先使用已有的 `Steam Streaming Microphone`，没有时使用 `VB-CABLE`；两者都不存在时请自行安装 [VB-CABLE](https://vb-audio.com/Cable/)
 - 仅在运行 `-Probe` 时需要 `ffmpeg`
-- 从源码构建需要 Go 1.27+（运行已构建的 `PhoneMic.exe` 不需要安装 Go）
+- 从源码构建需要 Go 1.27+（运行已构建的 `BorrowMic.exe` 不需要安装 Go）
 
 ## 快速开始
 
 ### 1. 获取程序
 
-仓库不跟踪 `PhoneMic.exe` 和 `scrcpy\` 二进制文件：
+仓库不跟踪 `BorrowMic.exe` 和 `scrcpy\` 二进制文件：
 
 1. 从 [scrcpy 官方发布页](https://github.com/Genymobile/scrcpy/releases) 下载 Windows x64 便携版，解压到项目根目录，使 `scrcpy\scrcpy.exe`、`scrcpy\adb.exe`、`scrcpy\scrcpy-server` 存在。后续更新时直接替换 `scrcpy\` 目录即可。
 2. 从源码构建：
@@ -50,7 +50,7 @@ scrcpy.exe（Opus 音频）
 .\build.ps1
 ```
 
-构建产物为根目录下的 `PhoneMic.exe`。需要重新构建时：将 Go 加入 PATH，然后在 PowerShell 7 中运行。
+构建产物为根目录下的 `BorrowMic.exe`。需要重新构建时：将 Go 加入 PATH，然后在 PowerShell 7 中运行。
 
 ### 2. 连接手机
 
@@ -59,10 +59,10 @@ scrcpy.exe（Opus 音频）
 
 ### 3. 开始使用
 
-双击或运行 `PhoneMic.exe`：
+双击或运行 `BorrowMic.exe`：
 
 ```powershell
-.\PhoneMic.exe
+.\BorrowMic.exe
 ```
 
 程序启动后，在会议或录音软件中选择程序提示的虚拟麦克风：使用 Steam 时通常为 `麦克风 (Steam Streaming Microphone)`，使用 VB-CABLE 时为 `CABLE Output (VB-Audio Virtual Cable)`；扬声器保持使用耳机或真实扬声器（不要选择虚拟声卡的播放端，否则会形成回声）。按 `Ctrl+C` 正常停止；如果程序异常退出，可双击 `恢复默认音频设备.lnk` 恢复默认录音。
@@ -107,4 +107,4 @@ scrcpy.exe（Opus 音频）
 
 `scrcpy\` 目录不纳入 Git 仓库；下载或分发整合包时请保留 scrcpy 的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可。
 
-Copyright 2026 PhoneMic contributors
+Copyright 2026 BorrowMic contributors

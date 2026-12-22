@@ -10,12 +10,12 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"phonemic/internal/adb"
-	"phonemic/internal/audio"
-	"phonemic/internal/config"
-	"phonemic/internal/console"
-	"phonemic/internal/session"
-	"phonemic/internal/win"
+	"borrowmic/internal/adb"
+	"borrowmic/internal/audio"
+	"borrowmic/internal/config"
+	"borrowmic/internal/console"
+	"borrowmic/internal/session"
+	"borrowmic/internal/win"
 )
 
 func firstLineOutput(exe string, args ...string) string {
@@ -44,7 +44,7 @@ func snapshotAdbServerProcs(adbPath string) map[string]bool {
 }
 
 // cleanupStatusTempAdbServer 只清理 -Status 查询过程中新拉起的 15037 专用 ADB server。
-// 原本已有 server 或原本就有活动会话时不碰，避免影响正在运行的 PhoneMic / 其他使用该专用端口的工具。
+// 原本已有 server 或原本就有活动会话时不碰，避免影响正在运行的 BorrowMic / 其他使用该专用端口的工具。
 func cleanupStatusTempAdbServer(p Paths, lockWasActive bool, before map[string]bool, con *console.Console) {
 	if lockWasActive || len(before) > 0 {
 		return
@@ -81,7 +81,7 @@ func cleanupStatusTempAdbServer(p Paths, lockWasActive bool, before map[string]b
 }
 
 func showStatus(p Paths, con *console.Console) int {
-	con.Title("手机话筒运行状态")
+	con.Title("借麦运行状态")
 	exitCode := 0
 	cfg, cfgErr := config.LoadReadOnly(p.Config, con)
 	if cfgErr != nil {
@@ -136,7 +136,7 @@ func showStatus(p Paths, con *console.Console) int {
 	if cfg.ProbePassed {
 		con.Plain(fmt.Sprintf("回环探测：已通过（%s）", cfg.ProbeAt))
 	} else {
-		con.Plain(`回环探测：未做（运行 .\PhoneMic.exe -Probe）`)
+		con.Plain(`回环探测：未做（运行 .\BorrowMic.exe -Probe）`)
 	}
 
 	rid, _ := audio.GetDefaultRenderID(0)
@@ -163,7 +163,7 @@ func showStatus(p Paths, con *console.Console) int {
 		if session.InspectLock(p.Lock).Active {
 			con.Color("  系统默认录音已切到虚拟声卡（会话运行中，退出时会自动恢复；备份：bin\\audio-state.json）", console.AttrDarkGray)
 		} else {
-			con.Warn(`存在上次运行留下的音频设备备份（上次可能异常退出）；运行 .\PhoneMic.exe -RestoreAudio 可恢复。`)
+			con.Warn(`存在上次运行留下的音频设备备份（上次可能异常退出）；运行 .\BorrowMic.exe -RestoreAudio 可恢复。`)
 		}
 	}
 
@@ -187,7 +187,7 @@ func showStatus(p Paths, con *console.Console) int {
 	con.Plain(fmt.Sprintf("  ADB 专用端口：%d（ANDROID_ADB_SERVER_PORT，仅本工具使用，不影响其他 ADB 工具）", adb.ServerPort))
 	lock := session.InspectLock(p.Lock)
 	if !lock.Exists {
-		con.Plain("  会话锁：无（当前没有运行中的手机话筒）")
+		con.Plain("  会话锁：无（当前没有运行中的借麦）")
 	} else if lock.Active {
 		con.Color(fmt.Sprintf("  会话锁：运行中（PID %d）", lock.PID), console.AttrGreen)
 	} else {

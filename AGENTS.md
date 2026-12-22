@@ -4,21 +4,21 @@
 
 ## 项目定位
 
-PhoneMic 是把 Android 11+ 手机当作 Windows 电脑麦克风的本地工具：
+BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的本地工具：
 
 - 手机端不安装 App、不使用浏览器或扫码页面；通过 `scrcpy\` 中的 scrcpy 便携版（含 `adb.exe`、`scrcpy-server`）临时启动服务端，以 shell 身份调用 Android `AudioRecord` 采集音频。
-- 电脑端是纯 Go 单可执行文件 `PhoneMic.exe`（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗。
+- 电脑端是纯 Go 单可执行文件 `BorrowMic.exe`（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗。
 - 支持 USB 有线 ADB 和局域网无线 ADB；复用本机已有的虚拟声卡（优先 `Steam Streaming Microphone`，其次 `VB-CABLE`），不安装驱动；两者都不存在时提示用户自行安装 VB-CABLE。
 - 运行时只临时切换默认录音（Capture），不修改系统默认播放（Render）；把 `scrcpy.exe` 的输出按应用路由到虚拟输出端，退出时恢复原默认录音。
-- 启动入口：直接运行 `PhoneMic.exe`；`启动无线ADB配对.lnk`、`恢复默认音频设备.lnk` 分别对应 `-Pair`、`-RestoreAudio`。出错暂停 `-PauseOnError` 默认开启，显式 `-PauseOnError=false` 关闭（包括参数解析错误路径）。
+- 启动入口：直接运行 `BorrowMic.exe`；`启动无线ADB配对.lnk`、`恢复默认音频设备.lnk` 分别对应 `-Pair`、`-RestoreAudio`。出错暂停 `-PauseOnError` 默认开启，显式 `-PauseOnError=false` 关闭（包括参数解析错误路径）。
 
 ## 技术栈与目录
 
-Go 1.27.5，模块名 `phonemic`，仅依赖 `golang.org/x/sys`。Windows 集成使用 Go 系统调用、COM 和 WinRT；子进程清理使用 Windows Job Object。
+Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集成使用 Go 系统调用、COM 和 WinRT；子进程清理使用 Windows Job Object。
 
 | 路径 | 职责 |
 | --- | --- |
-| `cmd/phonemic/` | 程序入口、版本输出、解析参数和出错暂停 |
+| `cmd/borrowmic/` | 程序入口、版本输出、解析参数和出错暂停 |
 | `internal/cli/` | 参数定义、校验与 Usage |
 | `internal/config/` | `config.json` 读写、兼容旧字段、原子保存与损坏备份 |
 | `internal/console/` | 控制台 Unicode 输出（`WriteConsoleW`） |
@@ -29,7 +29,7 @@ Go 1.27.5，模块名 `phonemic`，仅依赖 `golang.org/x/sys`。Windows 集成
 | `internal/session/` | `bin\session.lock` 原子抢锁、失效锁清理与会话识别 |
 | `internal/app/` | 主流程、`-Pair`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
 
-运行文件不纳入 Git：`scrcpy/`、`PhoneMic.exe`、`bin/`、`config.json`。`build.ps1` 构建根目录 `PhoneMic.exe` 并恢复当前终端的 Go 环境变量。
+运行文件不纳入 Git：`scrcpy/`、`BorrowMic.exe`、`bin/`、`config.json`。`build.ps1` 构建根目录 `BorrowMic.exe` 并恢复当前终端的 Go 环境变量。
 
 ## 核心流程
 
@@ -64,26 +64,26 @@ Go 1.27.5，模块名 `phonemic`，仅依赖 `golang.org/x/sys`。Windows 集成
 - **`-Probe` 的 ffmpeg 参数**：dshow 输入必须写成 `-i audio=<设备名>`，不要在值里再包一层英文双引号。
 - **子进程输出**：使用无固定行长度上限的 `lineWriter`，并设置 `cmd.WaitDelay=1s`，避免孙进程占用管道时拖住退出或重连；退出码从 `cmd.ProcessState` 读取。
 - **重连校验**：锁屏/解锁时部分厂商会重启 adbd，无线端口和序列号形式可能变化；重连必须使用 `getprop` 的 `ro.serialno`（缺失回退 `ro.boot.serialno`，再不行才比较型号）确认是同一台手机，要求唯一候选并复检 SDK ≥30。
-- **测试后清理**：真实音频、`-Probe`、强关测试后必须恢复测试前原默认音频，并确认无残留 `scrcpy.exe`、`PhoneMic.exe`、15037 `adb.exe fork-server`、`bin\audio-state.json`、`bin\session.lock`；可能残留失效的 `bin\adb-server.json` 属正常。
+- **测试后清理**：真实音频、`-Probe`、强关测试后必须恢复测试前原默认音频，并确认无残留 `scrcpy.exe`、`BorrowMic.exe`、15037 `adb.exe fork-server`、`bin\audio-state.json`、`bin\session.lock`；可能残留失效的 `bin\adb-server.json` 属正常。
 
 ## 常用命令
 
 在项目根目录执行：
 
 ```powershell
-.\build.ps1                          # 构建 PhoneMic.exe
+.\build.ps1                          # 构建 BorrowMic.exe
 gofmt -l .
 go vet ./...
 go test -count=1 ./...               # 单元与 Mock 端到端
-.\PhoneMic.exe --version
-.\PhoneMic.exe -Status
-.\PhoneMic.exe -Probe                # 需要 ffmpeg
-.\PhoneMic.exe -RestoreAudio
-.\PhoneMic.exe -Pair
+.\BorrowMic.exe --version
+.\BorrowMic.exe -Status
+.\BorrowMic.exe -Probe                # 需要 ffmpeg
+.\BorrowMic.exe -RestoreAudio
+.\BorrowMic.exe -Pair
 
 # 可选真实环境测试（会临时修改默认音频/启动真实 ADB server）
-$env:PHONEMIC_LIVE_AUDIO_TEST = '1'; go test ./internal/audio -run Live -v; Remove-Item Env:PHONEMIC_LIVE_AUDIO_TEST
-$env:PHONEMIC_LIVE_ADB_TEST = '1';   go test ./internal/adb -run Live -v;   Remove-Item Env:PHONEMIC_LIVE_ADB_TEST
+$env:BORROWMIC_LIVE_AUDIO_TEST = '1'; go test ./internal/audio -run Live -v; Remove-Item Env:BORROWMIC_LIVE_AUDIO_TEST
+$env:BORROWMIC_LIVE_ADB_TEST = '1';   go test ./internal/adb -run Live -v;   Remove-Item Env:BORROWMIC_LIVE_ADB_TEST
 
 # 手动排查 ADB 时必须同时设置两个环境变量，结束后关闭临时 server
 $env:ANDROID_ADB_SERVER_PORT = '15037'
@@ -111,9 +111,9 @@ $env:ADB_MDNS_AUTO_CONNECT = '0'
 
 ## 验证与 Git 约定
 
-- 修改后至少通过 `gofmt -w .`、`go vet ./...`、`go test -count=1 ./...`、`.\build.ps1` 和 `.\PhoneMic.exe --version`。
+- 修改后至少通过 `gofmt -w .`、`go vet ./...`、`go test -count=1 ./...`、`.\build.ps1` 和 `.\BorrowMic.exe --version`。
 - 改音频逻辑：运行真实音频 live 测试或 `-Probe`，确认默认播放未变、默认录音恢复、备份删除。
 - 改 ADB server / Job / 子进程清理：除 Mock 集成测试外，再运行真实 ADB live 测试；能连接真机时验证正常退出与强关后无残留进程。
-- 改设备/状态逻辑：运行 `.\PhoneMic.exe -Status`，确认无误写、默认音频正常且退出后无临时 15037 server。
+- 改设备/状态逻辑：运行 `.\BorrowMic.exe -Status`，确认无误写、默认音频正常且退出后无临时 15037 server。
 - 只有真机实测后才能声称对应真机场景通过；测试结果按上方“验收记录（仅维护者本地）”的要求更新。
-- 仓库为独立 Git 仓库，主分支 `main`。按一个完整可验证的改动提交，信息用 `<type>(<scope>): <中文摘要>`；不提交 `scrcpy/`、`PhoneMic.exe`、`bin/`、`config.json`、日志或临时文件。需要并行副本时使用 worktree 并完整复制忽略资源，不要用 Junction 共享 `scrcpy/` 或 `config.json`。
+- 仓库为独立 Git 仓库，主分支 `main`。按一个完整可验证的改动提交，信息用 `<type>(<scope>): <中文摘要>`；不提交 `scrcpy/`、`BorrowMic.exe`、`bin/`、`config.json`、日志或临时文件。需要并行副本时使用 worktree 并完整复制忽略资源，不要用 Junction 共享 `scrcpy/` 或 `config.json`。

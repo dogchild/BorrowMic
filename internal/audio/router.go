@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"phonemic/internal/win"
+	"borrowmic/internal/win"
 )
 
 const (

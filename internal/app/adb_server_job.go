@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"phonemic/internal/adb"
-	"phonemic/internal/console"
-	"phonemic/internal/win"
+	"borrowmic/internal/adb"
+	"borrowmic/internal/console"
+	"borrowmic/internal/win"
 )
 
 // adbServerJob 管理本工具专用 ADB server 的退出清理 Job。

@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"phonemic/internal/win"
+	"borrowmic/internal/win"
 )
 
 func TestHelperSleepProcess(t *testing.T) {
-	if os.Getenv("PHONEMIC_HELPER_SLEEP") != "1" {
+	if os.Getenv("BORROWMIC_HELPER_SLEEP") != "1" {
 		return
 	}
 	time.Sleep(30 * time.Second)
@@ -18,7 +18,7 @@ func TestHelperSleepProcess(t *testing.T) {
 
 func TestAdbServerJobCloseTerminatesUntrackedProcess(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperSleepProcess$")
-	cmd.Env = append(os.Environ(), "PHONEMIC_HELPER_SLEEP=1")
+	cmd.Env = append(os.Environ(), "BORROWMIC_HELPER_SLEEP=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

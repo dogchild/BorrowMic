@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"phonemic/internal/console"
-	"phonemic/internal/win"
+	"borrowmic/internal/console"
+	"borrowmic/internal/win"
 )
 
 const (

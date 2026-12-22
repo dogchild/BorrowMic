@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"phonemic/internal/console"
-	"phonemic/internal/win"
+	"borrowmic/internal/console"
+	"borrowmic/internal/win"
 )
 
 type Paths struct {

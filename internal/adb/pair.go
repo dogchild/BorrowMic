@@ -16,8 +16,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"phonemic/internal/config"
-	"phonemic/internal/console"
+	"borrowmic/internal/config"
+	"borrowmic/internal/console"
 )
 
 type LanHint struct {
@@ -329,6 +329,6 @@ func InvokeWirelessPair(adbPath string, cfg *config.Config, save func(*config.Co
 		}
 	}
 	con.Plain("")
-	con.Ok("配对流程结束。现在可以双击 PhoneMic.exe 开始使用。")
+	con.Ok("配对流程结束。现在可以双击 BorrowMic.exe 开始使用。")
 	return nil
 }

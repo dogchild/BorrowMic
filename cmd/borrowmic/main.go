@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"phonemic/internal/app"
-	"phonemic/internal/cli"
-	"phonemic/internal/console"
+	"borrowmic/internal/app"
+	"borrowmic/internal/cli"
+	"borrowmic/internal/console"
 )
 
 func pauseOnErrorFromRawArgs(args []string) bool {
@@ -67,7 +67,7 @@ func run() int {
 	if len(args) > 0 {
 		first := strings.ToLower(args[0])
 		if first == "--version" || first == "-version" || first == "/version" || first == "-v" || first == "--v" {
-			con.Plain("PhoneMic " + app.Version + " (Go)")
+			con.Plain("BorrowMic " + app.Version + " (Go)")
 			return 0
 		}
 	}

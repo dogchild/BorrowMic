@@ -4,7 +4,7 @@
 
 # 本机运行时生成 / 构建产物
 /bin/
-/PhoneMic.exe
+/BorrowMic.exe
 # 本机配置（保存上次无线地址、探测时间等）及其损坏备份
 /config.json
 /config.json.corrupt-*

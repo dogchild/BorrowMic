@@ -7,8 +7,8 @@ import (
 )
 
 func liveAudioTest(t *testing.T) {
-	if os.Getenv("PHONEMIC_LIVE_AUDIO_TEST") == "" {
-		t.Skip("set PHONEMIC_LIVE_AUDIO_TEST=1 to run live Windows audio COM tests")
+	if os.Getenv("BORROWMIC_LIVE_AUDIO_TEST") == "" {
+		t.Skip("set BORROWMIC_LIVE_AUDIO_TEST=1 to run live Windows audio COM tests")
 	}
 }
 

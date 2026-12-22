@@ -8,18 +8,18 @@ import (
 	"os/signal"
 	"syscall"
 
-	"phonemic/internal/adb"
-	"phonemic/internal/audio"
-	"phonemic/internal/cli"
-	"phonemic/internal/config"
-	"phonemic/internal/console"
-	"phonemic/internal/scrcpy"
-	"phonemic/internal/session"
+	"borrowmic/internal/adb"
+	"borrowmic/internal/audio"
+	"borrowmic/internal/cli"
+	"borrowmic/internal/config"
+	"borrowmic/internal/console"
+	"borrowmic/internal/scrcpy"
+	"borrowmic/internal/session"
 )
 
 const Version = "1.0.0"
 
-// Run 是 PhoneMic 主程序入口。
+// Run 是 BorrowMic 主程序入口。
 func Run(opts *cli.Options, root string) int {
 	con := console.New()
 	return runWithConsole(opts, root, con)
@@ -158,7 +158,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 		}
 	}
 
-	con.Title("手机话筒：连接手机")
+	con.Title("借麦：连接手机")
 	printAdbReady := func() {
 		con.Color(fmt.Sprintf("  已按“禁止 mDNS 自动重连”模式准备好本工具专用 ADB 服务（端口 %d，不影响其他 ADB 工具和手机上的“无线调试”开关）；它随本程序退出自动结束。", adb.ServerPort), console.AttrDarkGray)
 	}
@@ -227,7 +227,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 
 	con.Plain("")
 	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)
-	con.Color("  手机话筒运行中。按 Ctrl+C 停止，停止后会自动恢复默认录音（麦克风）设备。", console.AttrGreen)
+	con.Color("  借麦运行中。按 Ctrl+C 停止，停止后会自动恢复默认录音（麦克风）设备。", console.AttrGreen)
 	con.Color(fmt.Sprintf("  会议/录音软件里的麦克风请选择：“%s”", virtualPair.Dshow), console.AttrGreen)
 	con.Color("  建议戴耳机，避免电脑扬声器声音进入手机麦克风造成回声。", console.AttrDarkGray)
 	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)

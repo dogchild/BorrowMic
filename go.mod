@@ -1,4 +1,4 @@
-module phonemic
+module borrowmic
 
 go 1.27.5
 

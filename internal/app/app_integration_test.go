@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"phonemic/internal/audio"
-	"phonemic/internal/config"
-	"phonemic/internal/win"
+	"borrowmic/internal/audio"
+	"borrowmic/internal/config"
+	"borrowmic/internal/win"
 )
 
 var (
@@ -38,20 +38,20 @@ func ensureBuilt(t *testing.T) (string, string) {
 			buildErr = err
 			return
 		}
-		dir, err := os.MkdirTemp("", "phonemic-test-bin-")
+		dir, err := os.MkdirTemp("", "borrowmic-test-bin-")
 		if err != nil {
 			buildErr = err
 			return
 		}
 		buildDir = dir
 		mockExe = filepath.Join(dir, "mock.exe")
-		appExe = filepath.Join(dir, "PhoneMic.exe")
+		appExe = filepath.Join(dir, "BorrowMic.exe")
 		cmd := exec.Command("go", "build", "-o", mockExe, "./testdata/mock")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			buildErr = &buildError{op: "mock", out: string(out), err: err}
 			return
 		}
-		cmd = exec.Command("go", "build", "-o", appExe, "../../cmd/phonemic")
+		cmd = exec.Command("go", "build", "-o", appExe, "../../cmd/borrowmic")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			buildErr = &buildError{op: "app", out: string(out), err: err}
 			return
@@ -98,7 +98,7 @@ func setupMockRoot(t *testing.T) *mockRoot {
 	}
 	mock, appBin := ensureBuilt(t)
 	root := t.TempDir()
-	copyFile(t, appBin, filepath.Join(root, "PhoneMic.exe"))
+	copyFile(t, appBin, filepath.Join(root, "BorrowMic.exe"))
 	copyFile(t, mock, filepath.Join(root, "scrcpy", "adb.exe"))
 	copyFile(t, mock, filepath.Join(root, "scrcpy", "scrcpy.exe"))
 	state := filepath.Join(root, "mockstate")
@@ -151,7 +151,7 @@ type runResult struct {
 
 func (m *mockRoot) run(t *testing.T, stdin string, args ...string) runResult {
 	t.Helper()
-	cmd := exec.Command(filepath.Join(m.root, "PhoneMic.exe"), args...)
+	cmd := exec.Command(filepath.Join(m.root, "BorrowMic.exe"), args...)
 	cmd.Dir = m.root
 	cmd.Env = m.env
 	if stdin != "" {
@@ -166,7 +166,7 @@ func (m *mockRoot) run(t *testing.T, stdin string, args ...string) runResult {
 		if ee, ok := err.(*exec.ExitError); ok {
 			code = ee.ExitCode()
 		} else {
-			t.Fatalf("run PhoneMic: %v", err)
+			t.Fatalf("run BorrowMic: %v", err)
 		}
 	}
 	return runResult{out: outBuf.String(), err: errBuf.String(), code: code}
@@ -184,15 +184,15 @@ func (m *mockRoot) waitFor(t *testing.T, timeout time.Duration, cond func() bool
 	t.Fatalf("timeout waiting for %s", desc)
 }
 
-func phoneMicPIDs(root string) []uint32 {
-	exe := filepath.Join(root, "PhoneMic.exe")
+func borrowMicPIDs(root string) []uint32 {
+	exe := filepath.Join(root, "BorrowMic.exe")
 	var pids []uint32
 	procs, err := win.ListProcesses()
 	if err != nil {
 		return nil
 	}
 	for _, p := range procs {
-		if !strings.EqualFold(p.Name, "PhoneMic.exe") {
+		if !strings.EqualFold(p.Name, "BorrowMic.exe") {
 			continue
 		}
 		path, err := win.FullPath(p.PID)
@@ -203,9 +203,9 @@ func phoneMicPIDs(root string) []uint32 {
 	return pids
 }
 
-func (m *mockRoot) waitNoPhoneMic(t *testing.T, timeout time.Duration) {
+func (m *mockRoot) waitNoBorrowMic(t *testing.T, timeout time.Duration) {
 	t.Helper()
-	m.waitFor(t, timeout, func() bool { return len(phoneMicPIDs(m.root)) == 0 }, "PhoneMic processes to exit")
+	m.waitFor(t, timeout, func() bool { return len(borrowMicPIDs(m.root)) == 0 }, "BorrowMic processes to exit")
 }
 
 func TestMainFlowNormalExitMock(t *testing.T) {
@@ -217,7 +217,7 @@ func TestMainFlowNormalExitMock(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
-	for _, want := range []string{"手机话筒运行中", "Mock scrcpy started", "已停止。"} {
+	for _, want := range []string{"借麦运行中", "Mock scrcpy started", "已停止。"} {
 		if !strings.Contains(res.out, want) {
 			t.Errorf("output missing %q:\n%s", want, res.out)
 		}
@@ -247,7 +247,7 @@ func TestMainFlowNormalExitMock(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
 		t.Error("session.lock should be removed after normal exit")
 	}
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
 func TestMainFlowReconnectMock(t *testing.T) {
@@ -286,7 +286,7 @@ func TestMainFlowReconnectMock(t *testing.T) {
 	if cfg.LastSerial != "adb-mock-123._adb-tls-connect._tcp" || cfg.LastMode != "Wireless" || cfg.LastWirelessAddress != "192.168.50.2:40000" {
 		t.Errorf("unexpected config after reconnect: %+v", cfg)
 	}
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
 func TestMainFlowReconnectRejectsDifferentPhoneMock(t *testing.T) {
@@ -312,7 +312,7 @@ func TestMainFlowReconnectRejectsDifferentPhoneMock(t *testing.T) {
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
 	}
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
 func TestMainFlowReconnectRechecksSDKMock(t *testing.T) {
@@ -337,7 +337,7 @@ func TestMainFlowReconnectRechecksSDKMock(t *testing.T) {
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
 	}
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
 func TestMainFlowSwitchesAndRestoresAudioMock(t *testing.T) {
@@ -393,7 +393,7 @@ func TestMainFlowSwitchesAndRestoresAudioMock(t *testing.T) {
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on normal exit, pid=%d", serverPID)
 	}
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
 func TestRestoreAudioBranchMock(t *testing.T) {
@@ -450,7 +450,7 @@ func TestNoDeviceErrorMock(t *testing.T) {
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
 	}
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
 func TestPauseOnErrorCliParseDefault(t *testing.T) {
@@ -612,7 +612,7 @@ func TestStatusMockReadOnly(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
-	for _, want := range []string{"手机话筒运行状态", "scrcpy 5.1-mock", "Android Debug Bridge version 1.0.41-mock", "192.168.50.2:40000", "ADB 专用端口：15037", "【配置】VirtualPair='Steam'"} {
+	for _, want := range []string{"借麦运行状态", "scrcpy 5.1-mock", "Android Debug Bridge version 1.0.41-mock", "192.168.50.2:40000", "ADB 专用端口：15037", "【配置】VirtualPair='Steam'"} {
 		if !strings.Contains(res.out, want) {
 			t.Errorf("status output missing %q:\n%s", want, res.out)
 		}
@@ -637,7 +637,7 @@ func TestStatusCleansTempAdbServerMock(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
-	for _, want := range []string{"手机话筒运行状态", "192.168.50.2:40000", "已清理本次 -Status 查询临时拉起的专用 ADB server（PID "} {
+	for _, want := range []string{"借麦运行状态", "192.168.50.2:40000", "已清理本次 -Status 查询临时拉起的专用 ADB server（PID "} {
 		if !strings.Contains(res.out, want) {
 			t.Errorf("status output missing %q:\n%s", want, res.out)
 		}
@@ -709,7 +709,7 @@ func TestOfflineWirelessNoDisconnectMock(t *testing.T) {
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
 	}
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
 func TestKillMainJobAndLockMock(t *testing.T) {
@@ -717,7 +717,7 @@ func TestKillMainJobAndLockMock(t *testing.T) {
 	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
 	m.write(t, "scrcpy-modes.txt", "sleep\n")
 
-	first := exec.Command(filepath.Join(m.root, "PhoneMic.exe"), "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	first := exec.Command(filepath.Join(m.root, "BorrowMic.exe"), "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
 	first.Dir = m.root
 	first.Env = m.env
 	var outBuf, errBuf bytes.Buffer
@@ -739,15 +739,15 @@ func TestKillMainJobAndLockMock(t *testing.T) {
 		_, errP := os.Stat(scrcpyPidPath)
 		_, errL := os.Stat(lockPath)
 		return errP == nil && errL == nil && m.serverPID() > 0
-	}, "first PhoneMic session, adb server and scrcpy to start")
+	}, "first BorrowMic session, adb server and scrcpy to start")
 	serverPID := m.serverPID()
 	if serverPID == 0 || !win.IsProcessAlive(serverPID) {
 		t.Fatalf("dedicated adb server should be alive while running, pid=%d", serverPID)
 	}
 
-	// 已去掉看门狗：本次会话只应有主进程一个 PhoneMic.exe
-	if pids := phoneMicPIDs(m.root); len(pids) != 1 {
-		t.Fatalf("expected only one PhoneMic.exe (no watchdog), got %v", pids)
+	// 已去掉看门狗：本次会话只应有主进程一个 BorrowMic.exe
+	if pids := borrowMicPIDs(m.root); len(pids) != 1 {
+		t.Fatalf("expected only one BorrowMic.exe (no watchdog), got %v", pids)
 	}
 
 	// 第二个实例应被会话锁拒绝，且不应触碰 adb server 或状态文件
@@ -756,7 +756,7 @@ func TestKillMainJobAndLockMock(t *testing.T) {
 	if second.code != 1 {
 		t.Fatalf("second instance exit=%d, want 1\n%s", second.code, second.out)
 	}
-	if !strings.Contains(second.out, "手机话筒已经在另一个窗口运行") {
+	if !strings.Contains(second.out, "借麦已经在另一个窗口运行") {
 		t.Errorf("second instance output:\n%s", second.out)
 	}
 	if serverCallsAfter := strings.Count(m.read("server-calls.log"), "\n"); serverCallsAfter != serverCallsBefore {
@@ -786,7 +786,7 @@ func TestKillMainJobAndLockMock(t *testing.T) {
 	m.waitFor(t, 5*time.Second, func() bool {
 		return !win.IsProcessAlive(scrcpyPID) && !win.IsProcessAlive(serverPID)
 	}, "mock scrcpy and adb server to be terminated by Job Objects")
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 	if calls := m.read("adb-calls.log"); strings.Contains(calls, "disconnect") {
 		t.Errorf("force-killed session should not call adb disconnect:\n%s", calls)
 	}
@@ -806,5 +806,5 @@ func TestKillMainJobAndLockMock(t *testing.T) {
 	if nextPID := m.serverPID(); nextPID == 0 || nextPID == serverPID || win.IsProcessAlive(nextPID) {
 		t.Errorf("next start should restart and then terminate a new adb server, old=%d new=%d", serverPID, nextPID)
 	}
-	m.waitNoPhoneMic(t, 5*time.Second)
+	m.waitNoBorrowMic(t, 5*time.Second)
 }

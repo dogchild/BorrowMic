@@ -8,13 +8,12 @@ import (
 	"strconv"
 	"strings"
 
-	"phonemic/internal/console"
-	"phonemic/internal/win"
+	"borrowmic/internal/console"
+	"borrowmic/internal/win"
 )
 
 var sessionProcessNames = map[string]bool{
-	"phonemic.exe":  true,
-	"phone-mic.exe": true,
+	"borrowmic.exe": true,
 }
 
 func IsSessionProcessAlive(pid int) bool {
@@ -68,7 +67,7 @@ func acquireLock(lockPath string, active func(int) bool) (*Lock, error) {
 		}
 		existing := readLockPID(lockPath)
 		if existing > 0 && active(existing) {
-			return nil, fmt.Errorf("手机话筒已经在另一个窗口运行（PID %d）。请先关闭那个窗口，或按 Ctrl+C 停止它。", existing)
+			return nil, fmt.Errorf("借麦已经在另一个窗口运行（PID %d）。请先关闭那个窗口，或按 Ctrl+C 停止它。", existing)
 		}
 		// 失效的旧锁：删掉后重试抢占
 		_ = os.Remove(lockPath)
