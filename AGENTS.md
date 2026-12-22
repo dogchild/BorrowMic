@@ -93,11 +93,26 @@ $env:ADB_MDNS_AUTO_CONNECT = '0'
 
 不要运行 `.\scrcpy\adb.exe pair --help`（可能等待交互输入）。Mock 测试位于 `internal/app/testdata/mock`，通过 `MOCK_STATE_DIR` 下的 `devices.txt`、`mdns.txt`、`scrcpy-modes.txt` 等文件驱动。
 
+## 验收记录（仅维护者本地）
+
+`Docs/验收记录.md` 是本项目维护者的本地验收记录，不纳入 Git；公开仓库中不存在该文件属于正常情况。克隆公开仓库后不需要创建或提交这个文件。
+
+如果本地存在 `Docs/验收记录.md`，每次完成新功能、缺陷修复或用户可见行为变更并按下方要求测试后，必须在文件末尾追加一条记录，至少包含：
+
+- 日期
+- 改动摘要
+- 测试环境
+- 执行的自动测试命令及结果
+- 真机 / 手动验证结果
+- 尚未验证的事项或备注
+
+只记录实际执行过的测试；未验证的内容必须明确标注。不要把验收记录的具体内容、单台测试机的设备名或测试数据写入 `README.md`、`AGENTS.md`、`Docs/使用说明.md` 等公开文档。
+
 ## 验证与 Git 约定
 
 - 修改后至少通过 `gofmt -w .`、`go vet ./...`、`go test -count=1 ./...`、`.\build.ps1` 和 `.\PhoneMic.exe --version`。
 - 改音频逻辑：运行真实音频 live 测试或 `-Probe`，确认默认播放未变、默认录音恢复、备份删除。
 - 改 ADB server / Job / 子进程清理：除 Mock 集成测试外，再运行真实 ADB live 测试；能连接真机时验证正常退出与强关后无残留进程。
 - 改设备/状态逻辑：运行 `.\PhoneMic.exe -Status`，确认无误写、默认音频正常且退出后无临时 15037 server。
-- 只有真机实测后才能声称对应真机场景通过；测试结果由维护者在仓库外单独记录。
+- 只有真机实测后才能声称对应真机场景通过；测试结果按上方“验收记录（仅维护者本地）”的要求更新。
 - 仓库为独立 Git 仓库，主分支 `main`。按一个完整可验证的改动提交，信息用 `<type>(<scope>): <中文摘要>`；不提交 `scrcpy/`、`PhoneMic.exe`、`bin/`、`config.json`、日志或临时文件。需要并行副本时使用 worktree 并完整复制忽略资源，不要用 Junction 共享 `scrcpy/` 或 `config.json`。
