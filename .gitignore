@@ -1,10 +1,8 @@
 # ===== 项目专用 =====
-# scrcpy 便携包：二进制体积大，由使用者自行下载放到 scrcpy/，不纳入 Git
-/scrcpy/
-
-# 本机运行时生成 / 构建产物
+# 本机运行时生成 / 构建产物 / 发布打包输出
 /bin/
 /BorrowMic.exe
+/dist/
 # 本机配置（保存上次无线地址、探测时间等）及其损坏备份
 /config.json
 /config.json.corrupt-*

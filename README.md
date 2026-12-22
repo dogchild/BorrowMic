@@ -32,7 +32,7 @@ scrcpy.exe（Opus 音频）
 
 - Windows 10/11 x64
 - Android 11（SDK 30）及以上，手机开启“开发者选项”和“USB 调试”
-- scrcpy Windows x64 便携版，放在项目根目录的 `scrcpy\`
+- scrcpy Windows x64 便携版（已随仓库提供在 `scrcpy\`）
 - 虚拟声卡端点：优先使用已有的 `Steam Streaming Microphone`，没有时使用 `VB-CABLE`；两者都不存在时请自行安装 [VB-CABLE](https://vb-audio.com/Cable/)
 - 仅在运行 `-Probe` 时需要 `ffmpeg`
 - 从源码构建需要 Go 1.27+（运行已构建的 `BorrowMic.exe` 不需要安装 Go）
@@ -41,10 +41,7 @@ scrcpy.exe（Opus 音频）
 
 ### 1. 获取程序
 
-仓库不跟踪 `BorrowMic.exe` 和 `scrcpy\` 二进制文件：
-
-1. 从 [scrcpy 官方发布页](https://github.com/Genymobile/scrcpy/releases) 下载 Windows x64 便携版，解压到项目根目录，使 `scrcpy\scrcpy.exe`、`scrcpy\adb.exe`、`scrcpy\scrcpy-server` 存在。后续更新时直接替换 `scrcpy\` 目录即可。
-2. 从源码构建：
+仓库已包含 scrcpy 便携包（位于 `scrcpy\`），无需另行下载。`BorrowMic.exe` 不纳入 Git，可以直接从 [Releases](https://github.com/dogchild/BorrowMic/releases) 下载便携包或单文件，也可以从源码构建：
 
 ```powershell
 .\build.ps1
@@ -87,6 +84,7 @@ scrcpy.exe（Opus 音频）
 ## 文档
 
 - [使用说明](Docs/使用说明.md)：安装、连接、完整参数、工作原理、故障排查与卸载
+- [第三方许可](Docs/第三方许可.md)：`golang.org/x/sys` 的版权与许可声明
 
 ## 注意事项
 
@@ -105,6 +103,6 @@ scrcpy.exe（Opus 音频）
 - Copyright (C) 2018-2026 Romain Vimont
 - 许可：Apache License 2.0，scrcpy 的许可文本随包保存在 `scrcpy\LICENSE.txt`
 
-`scrcpy\` 目录不纳入 Git 仓库；下载或分发整合包时请保留 scrcpy 的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可。
+`scrcpy\` 目录随仓库提供，分发时请保留其中的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可，版权、许可与专利声明见 [Docs/第三方许可.md](Docs/第三方许可.md)。
 
 Copyright 2026 BorrowMic contributors

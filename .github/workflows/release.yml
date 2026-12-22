@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        shell: pwsh
+        run: |
+          $fmt = gofmt -l .
+          if ($fmt) {
+            Write-Error "以下文件未通过 gofmt：`n$fmt"
+            exit 1
+          }
+
+      - name: Vet
+        shell: pwsh
+        run: go vet ./...
+
+      - name: Test
+        shell: pwsh
+        run: go test -count=1 ./...
+
+      - name: Build and package release
+        shell: pwsh
+        run: .\scripts\package-release.ps1 -Version "${{ github.ref_name }}"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag -replace '^[vV]', ''
+          $lock = Get-Content -Raw -LiteralPath 'scripts/scrcpy.lock.json' | ConvertFrom-Json
+          $assets = @(Get-ChildItem -LiteralPath 'dist' -File | ForEach-Object { $_.FullName })
+          $notes = @"
+          BorrowMic（借麦）$version 发布版本。
+
+          - 便携包（推荐）：BorrowMic-$version-win-x64-portable.zip，解压即用
+          - 单文件：BorrowMic.exe
+          - scrcpy 官方 Windows x64 便携包：$($lock.asset)，原样附带，许可见包内 LICENSE.txt
+          - 校验和：SHA256SUMS.txt
+          "@
+          gh release create $tag @assets --title "BorrowMic $version（借麦）" --notes $notes

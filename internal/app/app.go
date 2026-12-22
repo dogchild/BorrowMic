@@ -17,7 +17,7 @@ import (
 	"borrowmic/internal/session"
 )
 
-const Version = "1.0.0"
+const Version = "1.0.1"
 
 // Run 是 BorrowMic 主程序入口。
 func Run(opts *cli.Options, root string) int {

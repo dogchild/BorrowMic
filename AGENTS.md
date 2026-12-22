@@ -28,8 +28,9 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 | `internal/scrcpy/` | scrcpy 参数、启动、警告过滤、按应用路由轮询与退出码传递 |
 | `internal/session/` | `bin\session.lock` 原子抢锁、失效锁清理与会话识别 |
 | `internal/app/` | 主流程、`-Pair`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
+| `scripts/` | 发布打包脚本与 scrcpy 官方包版本/校验清单 |
 
-运行文件不纳入 Git：`scrcpy/`、`BorrowMic.exe`、`bin/`、`config.json`。`build.ps1` 构建根目录 `BorrowMic.exe` 并恢复当前终端的 Go 环境变量。
+`scrcpy/` 是随仓库固定提供的上游 Windows x64 便携包，保持上游文件原样，升级时整体替换并同步 `scripts/scrcpy.lock.json`。运行/构建产物不纳入 Git：`BorrowMic.exe`、`bin/`、`config.json`、`dist/`。`build.ps1` 构建根目录 `BorrowMic.exe` 并恢复当前终端的 Go 环境变量；`scripts/package-release.ps1` 负责本地与 CI 共用的发布打包。
 
 ## 核心流程
 
@@ -46,6 +47,7 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 
 - 不得引入需要手机安装 App、浏览器或扫码页面的方案。
 - 只使用 `scrcpy\` 内的 `scrcpy.exe` 和 `adb.exe`，不依赖系统全局 adb；不安装驱动、全局命令或修改系统音频端点列表。
+- `scrcpy\` 随仓库固定提供，保持上游官方包原样（含 `LICENSE.txt`）；升级时整体替换目录，并同步 `scripts/scrcpy.lock.json` 的版本、文件名、URL 与 SHA-256。
 - 启动脚本只使用 CMD + `%~dp0` 相对路径，不引入依赖绝对路径的 `.lnk` 快捷方式。
 - 虚拟声卡支持范围只保留 `Steam Streaming Microphone`（优先）和 `VB-CABLE`（次选），不要重新引入网易等第三方虚拟声卡；两者都不存在时，启动、`-Status`、`-Probe` 都要提示用户自行安装 VB-CABLE。
 - 专用 ADB server 使用 `ANDROID_ADB_SERVER_PORT=15037` 和 `ADB_MDNS_AUTO_CONNECT=0`；只操作 15037 server，绝不触碰 5037 端口上的其他 server。
@@ -81,6 +83,7 @@ go test -count=1 ./...               # 单元与 Mock 端到端
 .\BorrowMic.exe -Probe                # 需要 ffmpeg
 .\BorrowMic.exe -RestoreAudio
 .\BorrowMic.exe -Pair
+.\scripts\package-release.ps1 -Version 1.0.1   # 生成 dist/ 发布资产（需要先构建）
 
 # 可选真实环境测试（会临时修改默认音频/启动真实 ADB server）
 $env:BORROWMIC_LIVE_AUDIO_TEST = '1'; go test ./internal/audio -run Live -v; Remove-Item Env:BORROWMIC_LIVE_AUDIO_TEST
@@ -117,4 +120,5 @@ $env:ADB_MDNS_AUTO_CONNECT = '0'
 - 改 ADB server / Job / 子进程清理：除 Mock 集成测试外，再运行真实 ADB live 测试；能连接真机时验证正常退出与强关后无残留进程。
 - 改设备/状态逻辑：运行 `.\BorrowMic.exe -Status`，确认无误写、默认音频正常且退出后无临时 15037 server。
 - 只有真机实测后才能声称对应真机场景通过；测试结果按上方“验收记录（仅维护者本地）”的要求更新。
-- 仓库为独立 Git 仓库，主分支 `main`。按一个完整可验证的改动提交，信息用 `<type>(<scope>): <中文摘要>`；不提交 `scrcpy/`、`BorrowMic.exe`、`bin/`、`config.json`、日志或临时文件。需要并行副本时使用 worktree 并完整复制忽略资源，不要用 Junction 共享 `scrcpy/` 或 `config.json`。
+- 仓库为独立 Git 仓库，主分支 `main`。按一个完整可验证的改动提交，信息用 `<type>(<scope>): <中文摘要>`；不提交 `BorrowMic.exe`、`bin/`、`config.json`、`dist/`、日志或临时文件；`scrcpy/` 是唯一随仓库跟踪的第三方二进制目录。需要并行副本时使用 worktree 并完整复制忽略资源，不要用 Junction 共享 `scrcpy/` 或 `config.json`。
+- 发布流程：更新 `internal/app/app.go` 的 `Version`（升级 scrcpy 时同步 `scripts/scrcpy.lock.json` 并替换 `scrcpy/`），提交后推送 `v*` 标签；GitHub Actions 使用 `windows-latest` 运行测试，并通过 `scripts/package-release.ps1` 生成和上传 Release 资产。
