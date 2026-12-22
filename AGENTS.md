@@ -10,7 +10,7 @@ BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的�
 - 电脑端是纯 Go 单可执行文件 `BorrowMic.exe`（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗。
 - 支持 USB 有线 ADB 和局域网无线 ADB；复用本机已有的虚拟声卡（优先 `Steam Streaming Microphone`，其次 `VB-CABLE`），不安装驱动；两者都不存在时提示用户自行安装 VB-CABLE。
 - 运行时只临时切换默认录音（Capture），不修改系统默认播放（Render）；把 `scrcpy.exe` 的输出按应用路由到虚拟输出端，退出时恢复原默认录音。
-- 启动入口：直接运行 `BorrowMic.exe`；`启动无线ADB配对.lnk`、`恢复默认音频设备.lnk` 分别对应 `-Pair`、`-RestoreAudio`。出错暂停 `-PauseOnError` 默认开启，显式 `-PauseOnError=false` 关闭（包括参数解析错误路径）。
+- 启动入口：直接运行 `BorrowMic.exe`；`启动无线ADB配对.cmd`、`恢复默认音频设备.cmd` 分别对应 `-Pair`、`-RestoreAudio`，脚本通过 `%~dp0` 定位同目录的 `BorrowMic.exe`。出错暂停 `-PauseOnError` 默认开启，显式 `-PauseOnError=false` 关闭（包括参数解析错误路径）。
 
 ## 技术栈与目录
 
@@ -46,6 +46,7 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 
 - 不得引入需要手机安装 App、浏览器或扫码页面的方案。
 - 只使用 `scrcpy\` 内的 `scrcpy.exe` 和 `adb.exe`，不依赖系统全局 adb；不安装驱动、全局命令或修改系统音频端点列表。
+- 启动脚本只使用 CMD + `%~dp0` 相对路径，不引入依赖绝对路径的 `.lnk` 快捷方式。
 - 虚拟声卡支持范围只保留 `Steam Streaming Microphone`（优先）和 `VB-CABLE`（次选），不要重新引入网易等第三方虚拟声卡；两者都不存在时，启动、`-Status`、`-Probe` 都要提示用户自行安装 VB-CABLE。
 - 专用 ADB server 使用 `ANDROID_ADB_SERVER_PORT=15037` 和 `ADB_MDNS_AUTO_CONNECT=0`；只操作 15037 server，绝不触碰 5037 端口上的其他 server。
 - 不要重新引入看门狗、`targetSerial` 或 `adb disconnect` 调用；无线连接由专用 server 退出自然断开。

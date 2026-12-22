@@ -9,7 +9,7 @@ BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风使�
 - 使用便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
 - 复用本机已有的虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`；两者都不存在时会提示安装 VB-CABLE。运行期间只临时切换默认录音，退出时恢复原默认录音。
 - 正常退出或强制关闭时，通过 Windows Job Object 自动结束 scrcpy 和本工具专用 ADB server。
-- 一个 `BorrowMic.exe` 即可运行，附带无线配对和音频恢复快捷方式。
+- 一个 `BorrowMic.exe` 即可运行，附带使用相对路径的无线配对和音频恢复 CMD 脚本。
 
 ## 工作原理
 
@@ -55,7 +55,7 @@ scrcpy.exe（Opus 音频）
 ### 2. 连接手机
 
 - **USB（推荐）**：用支持数据传输的 USB 线连接电脑，在手机上勾选“始终允许 USB 调试”并确认。
-- **无线**：手机和电脑连接同一 Wi-Fi，打开手机的“无线调试”，双击 `启动无线ADB配对.lnk`，按提示输入配对地址、配对码和连接地址。输入 IP 与端口时用空格分隔，例如 `100 45678`。
+- **无线**：手机和电脑连接同一 Wi-Fi，打开手机的“无线调试”，双击 `启动无线ADB配对.cmd`，按提示输入配对地址、配对码和连接地址。输入 IP 与端口时用空格分隔，例如 `100 45678`。
 
 ### 3. 开始使用
 
@@ -65,7 +65,7 @@ scrcpy.exe（Opus 音频）
 .\BorrowMic.exe
 ```
 
-程序启动后，在会议或录音软件中选择程序提示的虚拟麦克风：使用 Steam 时通常为 `麦克风 (Steam Streaming Microphone)`，使用 VB-CABLE 时为 `CABLE Output (VB-Audio Virtual Cable)`；扬声器保持使用耳机或真实扬声器（不要选择虚拟声卡的播放端，否则会形成回声）。按 `Ctrl+C` 正常停止；如果程序异常退出，可双击 `恢复默认音频设备.lnk` 恢复默认录音。
+程序启动后，在会议或录音软件中选择程序提示的虚拟麦克风：使用 Steam 时通常为 `麦克风 (Steam Streaming Microphone)`，使用 VB-CABLE 时为 `CABLE Output (VB-Audio Virtual Cable)`；扬声器保持使用耳机或真实扬声器（不要选择虚拟声卡的播放端，否则会形成回声）。按 `Ctrl+C` 正常停止；如果程序异常退出，可双击 `恢复默认音频设备.cmd` 恢复默认录音。
 
 ## 常用参数
 
@@ -97,7 +97,7 @@ scrcpy.exe（Opus 音频）
 
 ## 许可与致谢
 
-本项目源码、构建脚本和快捷方式基于 [Apache License 2.0](LICENSE) 发布。
+本项目源码、构建脚本和启动脚本基于 [Apache License 2.0](LICENSE) 发布。
 
 音频采集基于 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy)：
 
