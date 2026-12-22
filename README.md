@@ -7,7 +7,7 @@
 - 手机端 0 安装、无需 root，不依赖浏览器或扫码页面。
 - 支持 USB 有线 ADB 和局域网无线 ADB，断线后可自动等待重连。
 - 使用便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
-- 复用 `Steam Streaming Microphone` 虚拟声卡，不安装新驱动；运行期间只临时切换默认录音，退出时恢复原默认录音。
+- 复用本机已有的虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`；两者都不存在时会提示安装 VB-CABLE。运行期间只临时切换默认录音，退出时恢复原默认录音。
 - 正常退出或强制关闭时，通过 Windows Job Object 自动结束 scrcpy 和本工具专用 ADB server。
 - 一个 `PhoneMic.exe` 即可运行，附带无线配对和音频恢复快捷方式。
 
@@ -21,7 +21,7 @@
    ▼
 scrcpy.exe（Opus 音频）
    ▼
-Steam Streaming Microphone（虚拟回环设备）
+虚拟声卡（Steam Streaming Microphone 或 VB-CABLE）
    ├─ 输出端：只接收 scrcpy 的音频
    └─ 录音端：暴露给会议 / 录音软件
 ```
@@ -33,7 +33,7 @@ Steam Streaming Microphone（虚拟回环设备）
 - Windows 10/11 x64
 - Android 11（SDK 30）及以上，手机开启“开发者选项”和“USB 调试”
 - scrcpy v5.1 Windows x64 便携包，放在项目根目录的 `scrcpy\`
-- 虚拟声卡端点：推荐使用已有的 `Steam Streaming Microphone`（也支持 VB-CABLE、网易虚拟音频设备）
+- 虚拟声卡端点：优先使用已有的 `Steam Streaming Microphone`，没有时使用 `VB-CABLE`；两者都不存在时请自行安装 [VB-CABLE](https://vb-audio.com/Cable/)
 - 仅在运行 `-Probe` 时需要 `ffmpeg`
 - 从源码构建需要 Go 1.27+（运行已构建的 `PhoneMic.exe` 不需要安装 Go）
 
@@ -65,7 +65,7 @@ Steam Streaming Microphone（虚拟回环设备）
 .\PhoneMic.exe
 ```
 
-程序启动后，在会议或录音软件中选择 `麦克风 (Steam Streaming Microphone)` 作为麦克风；扬声器保持使用耳机或真实扬声器（不要选择 `Steam Streaming Microphone` 输出端，否则会形成回声）。按 `Ctrl+C` 正常停止；如果程序异常退出，可双击 `恢复默认音频设备.lnk` 恢复默认录音。
+程序启动后，在会议或录音软件中选择程序提示的虚拟麦克风：使用 Steam 时通常为 `麦克风 (Steam Streaming Microphone)`，使用 VB-CABLE 时为 `CABLE Output (VB-Audio Virtual Cable)`；扬声器保持使用耳机或真实扬声器（不要选择虚拟声卡的播放端，否则会形成回声）。按 `Ctrl+C` 正常停止；如果程序异常退出，可双击 `恢复默认音频设备.lnk` 恢复默认录音。
 
 ## 常用参数
 

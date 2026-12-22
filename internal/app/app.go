@@ -194,7 +194,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 
 	virtualPair := audio.FindVirtualPair(cfg.VirtualPair)
 	if virtualPair == nil {
-		return fail("找不到可用的虚拟声卡端点（Steam Streaming Microphone / VB-CABLE / 网易虚拟音频设备）。")
+		return fail(audio.VirtualPairMissingMessage)
 	}
 
 	cfg.LastSerial = device.Serial

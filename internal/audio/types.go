@@ -32,14 +32,13 @@ var PairDefs = []PairDef{
 		CapturePattern: `^CABLE Output`,
 		Dshow:          "CABLE Output (VB-Audio Virtual Cable)",
 	},
-	{
-		Key:            "NetEase",
-		Label:          "网易虚拟音频设备",
-		RenderPattern:  `网易虚拟音频设备`,
-		CapturePattern: `网易虚拟音频设备`,
-		Dshow:          "麦克风阵列 (网易虚拟音频设备)",
-	},
 }
+
+const (
+	VBCableDownloadURL            = "https://vb-audio.com/Cable/"
+	VirtualPairMissingMessage     = "未找到可用的虚拟声卡端点（Steam Streaming Microphone / VB-CABLE）；请自行安装 VB-CABLE：" + VBCableDownloadURL
+	VirtualPairProbeFailedMessage = "所有虚拟声卡回环测试均失败；请检查已安装的 Steam / VB-CABLE 端点是否被禁用或静音，或自行安装 VB-CABLE：" + VBCableDownloadURL
+)
 
 type Pair struct {
 	Key     string

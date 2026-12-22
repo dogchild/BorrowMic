@@ -94,7 +94,7 @@ func copyFile(t *testing.T, src, dst string) {
 func setupMockRoot(t *testing.T) *mockRoot {
 	t.Helper()
 	if audio.FindVirtualPair("") == nil {
-		t.Skip("本机没有 Steam/VB-CABLE/网易虚拟声卡端点，跳过主流程集成测试")
+		t.Skip("本机没有 Steam/VB-CABLE 虚拟声卡端点，跳过主流程集成测试")
 	}
 	mock, appBin := ensureBuilt(t)
 	root := t.TempDir()

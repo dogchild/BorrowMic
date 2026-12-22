@@ -95,8 +95,48 @@ func TestMatchPattern(t *testing.T) {
 	if MatchPattern("^CABLE Input", "CABLE Output (VB-Audio Virtual Cable)") {
 		t.Error("should not match output")
 	}
-	if !MatchPattern("网易虚拟音频设备", "网易虚拟音频设备") {
-		t.Error("Chinese pattern should match")
+}
+
+func TestVirtualPairDefinitionsAndSelection(t *testing.T) {
+	if len(PairDefs) != 2 {
+		t.Fatalf("expected only Steam and VB-CABLE, got %+v", PairDefs)
+	}
+	if PairDefs[0].Key != "Steam" || PairDefs[1].Key != "VBCable" {
+		t.Fatalf("unexpected virtual pair order: %+v", PairDefs)
+	}
+	if !strings.Contains(VirtualPairMissingMessage, "VB-CABLE") || !strings.Contains(VirtualPairMissingMessage, VBCableDownloadURL) {
+		t.Fatalf("missing-pair message should tell users to install VB-CABLE: %q", VirtualPairMissingMessage)
+	}
+	if !strings.Contains(VirtualPairProbeFailedMessage, "VB-CABLE") || !strings.Contains(VirtualPairProbeFailedMessage, VBCableDownloadURL) {
+		t.Fatalf("probe-failed message should mention VB-CABLE: %q", VirtualPairProbeFailedMessage)
+	}
+
+	pairs := []Pair{
+		{Key: "Steam", Label: "Steam Streaming Microphone"},
+		{Key: "VBCable", Label: "VB-CABLE"},
+	}
+	cases := []struct {
+		name   string
+		prefer string
+		want   string
+	}{
+		{name: "default prefers Steam", prefer: "", want: "Steam"},
+		{name: "explicit VB-CABLE", prefer: "VBCable", want: "VBCable"},
+		{name: "unknown legacy value falls back to Steam", prefer: "NetEase", want: "Steam"},
+	}
+	for _, tc := range cases {
+		got := findVirtualPair(pairs, tc.prefer)
+		if got == nil || got.Key != tc.want {
+			t.Errorf("%s: got=%+v want=%s", tc.name, got, tc.want)
+		}
+	}
+
+	onlyVBCable := []Pair{{Key: "VBCable", Label: "VB-CABLE"}}
+	if got := findVirtualPair(onlyVBCable, "Steam"); got == nil || got.Key != "VBCable" {
+		t.Fatalf("expected VB-CABLE fallback when Steam is absent, got=%+v", got)
+	}
+	if got := findVirtualPair(nil, "Steam"); got != nil {
+		t.Fatalf("expected nil when no virtual pair exists, got=%+v", got)
 	}
 }
 
@@ -156,7 +196,6 @@ func TestProbeStopsAtFirstPassingPair(t *testing.T) {
 	pairs := []Pair{
 		{Key: "Steam", Label: "Steam"},
 		{Key: "VBCable", Label: "VB-CABLE"},
-		{Key: "NetEase", Label: "网易"},
 	}
 	calls := 0
 	test := func(ctx context.Context, p Pair) ProbeResult {
@@ -179,7 +218,7 @@ func TestProbeStopsAtFirstPassingPair(t *testing.T) {
 		calls++
 		return ProbeResult{Passed: false, Detail: "静音"}
 	}, console.New())
-	if err == nil || calls != len(pairs) {
+	if err == nil || calls != len(pairs) || !strings.Contains(err.Error(), "VB-CABLE") {
 		t.Fatalf("all-fail: calls=%d err=%v", calls, err)
 	}
 

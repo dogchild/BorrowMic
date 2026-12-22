@@ -113,16 +113,19 @@ func GetVirtualPairs() []Pair {
 }
 
 func FindVirtualPair(preferKey string) *Pair {
-	pairs := GetVirtualPairs()
+	return findVirtualPair(GetVirtualPairs(), preferKey)
+}
+
+func findVirtualPair(pairs []Pair, preferKey string) *Pair {
+	if len(pairs) == 0 {
+		return nil
+	}
 	if preferKey != "" {
 		for i := range pairs {
 			if pairs[i].Key == preferKey {
 				return &pairs[i]
 			}
 		}
-	}
-	if len(pairs) == 0 {
-		return nil
 	}
 	return &pairs[0]
 }

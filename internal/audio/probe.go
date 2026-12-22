@@ -257,7 +257,7 @@ func InvokeProbe(ctx context.Context, cfg *config.Config, save func(*config.Conf
 	}
 	pairs := GetVirtualPairs()
 	if len(pairs) == 0 {
-		return nil, errors.New("未找到 Steam / VB-CABLE / 网易虚拟音频端点。")
+		return nil, errors.New(VirtualPairMissingMessage)
 	}
 	selected, err := probeVirtualPairsWith(ctx, pairs, TestVirtualPairLoopback, con)
 	if err != nil {
@@ -306,5 +306,5 @@ func probeVirtualPairsWith(ctx context.Context, pairs []Pair, test func(context.
 		}
 		con.Plain(fmt.Sprintf("失败（%s）", res.Detail))
 	}
-	return nil, errors.New("所有虚拟声卡回环测试均失败；请检查 Steam 驱动/端点是否被静音，或安装 VB-CABLE。")
+	return nil, errors.New(VirtualPairProbeFailedMessage)
 }

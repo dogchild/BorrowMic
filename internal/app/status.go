@@ -130,7 +130,7 @@ func showStatus(p Paths, con *console.Console) int {
 			con.Color(fmt.Sprintf("当前优先：%s", preferred.Label), console.AttrGreen)
 		}
 	} else {
-		con.Bad("未找到 Steam / VB-CABLE / 网易虚拟音频端点。")
+		con.Bad(audio.VirtualPairMissingMessage)
 		exitCode = 1
 	}
 	if cfg.ProbePassed {
