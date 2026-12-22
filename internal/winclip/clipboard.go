@@ -55,6 +55,10 @@ func Sequence() uint32 {
 
 // Text 返回当前剪贴板的纯文本内容。剪贴板不含 Unicode 文本（例如只复制了图片）时返回空字符串。
 func Text() (string, error) {
+	// Windows 剪贴板与打开它的线程绑定，必须保证 Open/Get/Close 在同一 OS 线程执行。
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	if r1, _, _ := procIsClipboardFormat.Call(cfUnicodeText); r1 == 0 {
 		return "", nil
 	}
@@ -90,6 +94,10 @@ func Text() (string, error) {
 
 // SetText 用 text 覆盖 Windows 剪贴板中的纯文本内容（会清空剪贴板里的其他格式）。
 func SetText(text string) error {
+	// 与 Text 相同：必须固定线程，确保 Open/Empty/Set/Close 在同一 OS 线程完成。
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	units := utf16.Encode([]rune(text))
 	// CF_UNICODETEXT 以 NUL 结尾；字符串中间的 NUL 之后的不可见内容直接截断。
 	for i, u := range units {
