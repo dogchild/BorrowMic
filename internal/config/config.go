@@ -1,0 +1,161 @@
+package config
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"phonemic/internal/console"
+)
+
+type Config struct {
+	LastWirelessAddress string `json:"LastWirelessAddress"`
+	VirtualPair         string `json:"VirtualPair"`
+	ProbePassed         bool   `json:"ProbePassed"`
+	ProbeAt             string `json:"ProbeAt"`
+	LastSerial          string `json:"LastSerial"`
+	LastMode            string `json:"LastMode"`
+}
+
+func Default() *Config {
+	return &Config{VirtualPair: "Steam"}
+}
+
+func Load(path string, con *console.Console) *Config {
+	cfg := Default()
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg
+		}
+		if con != nil {
+			con.Warn(fmt.Sprintf("读取配置文件失败（%v），本次使用默认配置。", err))
+		}
+		return cfg
+	}
+	if info.IsDir() {
+		return cfg
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if con != nil {
+			con.Warn(fmt.Sprintf("读取配置文件失败（%v），本次使用默认配置。", err))
+		}
+		return cfg
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		reason := "配置顶层不是 JSON 对象"
+		if err != nil {
+			reason = err.Error()
+		}
+		backupCorrupt(path, reason, con)
+		return cfg
+	}
+	loaded := Default()
+	if err := json.Unmarshal(data, loaded); err != nil {
+		backupCorrupt(path, err.Error(), con)
+		return cfg
+	}
+	return loaded
+}
+
+// LoadReadOnly 读取配置但不写任何文件：配置文件损坏时只警告并返回默认配置与错误，不生成 .corrupt-* 备份。
+func LoadReadOnly(path string, con *console.Console) (*Config, error) {
+	cfg := Default()
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg, nil
+		}
+		if con != nil {
+			con.Warn(fmt.Sprintf("读取配置文件失败（%v），本次使用默认配置。", err))
+		}
+		return cfg, err
+	}
+	if info.IsDir() {
+		return cfg, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if con != nil {
+			con.Warn(fmt.Sprintf("读取配置文件失败（%v），本次使用默认配置。", err))
+		}
+		return cfg, err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		reason := "配置顶层不是 JSON 对象"
+		if err != nil {
+			reason = err.Error()
+		}
+		if con != nil {
+			con.Warn(fmt.Sprintf("配置文件损坏（%s）；本次只读查看，未备份或修改配置，使用默认配置。", reason))
+		}
+		return cfg, errors.New(reason)
+	}
+	loaded := Default()
+	if err := json.Unmarshal(data, loaded); err != nil {
+		if con != nil {
+			con.Warn(fmt.Sprintf("配置文件损坏（%s）；本次只读查看，未备份或修改配置，使用默认配置。", err.Error()))
+		}
+		return cfg, err
+	}
+	return loaded, nil
+}
+
+func backupCorrupt(path, reason string, con *console.Console) {
+	stamp := time.Now().Format("20060102-150405.000")
+	backup := path + ".corrupt-" + stamp
+	if data, err := os.ReadFile(path); err == nil {
+		if err := os.WriteFile(backup, data, 0o644); err == nil {
+			if con != nil {
+				con.Warn(fmt.Sprintf("配置文件损坏（%s），已备份为 %s，本次使用默认配置。", reason, filepath.Base(backup)))
+			}
+			return
+		} else {
+			if con != nil {
+				con.Warn(fmt.Sprintf("配置文件损坏（%s），且备份失败（%v），本次使用默认配置。", reason, err))
+			}
+			return
+		}
+	}
+	if con != nil {
+		con.Warn(fmt.Sprintf("配置文件损坏（%s），且备份失败，本次使用默认配置。", reason))
+	}
+}
+
+func Save(path string, cfg *Config) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	var suffix [6]byte
+	_, _ = rand.Read(suffix[:])
+	tmp := filepath.Join(dir, fmt.Sprintf(".config.json.%d.%s.tmp", os.Getpid(), hex.EncodeToString(suffix[:])))
+	defer os.Remove(tmp)
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	from, err := windows.UTF16PtrFromString(tmp)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+}

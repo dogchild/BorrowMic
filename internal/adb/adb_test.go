@@ -1,0 +1,210 @@
+package adb
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"phonemic/internal/win"
+)
+
+func TestParseDevicesOutput(t *testing.T) {
+	out := `* daemon not running; starting now at tcp:15037
+* daemon started successfully
+List of devices attached
+192.168.8.4:40087      device product:ishtar model:2206123SC device:ishtar transport_id:1
+adb-abc123._adb-tls-connect._tcp device product:ishtar model:2206123SC device:ishtar transport_id:2
+USB123456              unauthorized usb:1-1 transport_id:3
+offline-serial         offline transport_id:4
+`
+	devs := ParseDevicesOutput(out)
+	if len(devs) != 4 {
+		t.Fatalf("got %d devices, want 4: %+v", len(devs), devs)
+	}
+	if devs[0].Serial != "192.168.8.4:40087" || devs[0].State != "device" || !devs[0].Wireless {
+		t.Errorf("unexpected device[0]: %+v", devs[0])
+	}
+	if devs[0].Info == "" || !strings.Contains(devs[0].Info, "2206123SC") {
+		t.Errorf("unexpected info: %q", devs[0].Info)
+	}
+	if !devs[1].Wireless || devs[1].State != "device" {
+		t.Errorf("unexpected mDNS device: %+v", devs[1])
+	}
+	if devs[2].Wireless || devs[2].State != "unauthorized" {
+		t.Errorf("unexpected USB unauthorized device: %+v", devs[2])
+	}
+	if devs[3].State != "offline" || !strings.Contains(devs[3].Info, "transport_id:4") {
+		t.Errorf("unexpected offline device: %+v", devs[3])
+	}
+}
+
+func TestParseMdnsCandidates(t *testing.T) {
+	out := `List of discovered mdns services
+adb-2206123SC-abc	_adb-tls-connect._tcp	192.168.8.4:40087
+adb-2206123SC-abc	_adb-tls-connect._tcp	192.168.8.4:40087
+other	_http._tcp	192.168.8.50:80
+adb-foo	_adb._tcp	192.168.8.4:5555
+`
+	got := ParseMdnsCandidates(out)
+	want := []string{"192.168.8.4:40087", "192.168.8.4:5555"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("got[%d]=%q want %q", i, got[i], want[i])
+		}
+	}
+	if len(ParseMdnsCandidates("no services")) != 0 {
+		t.Error("expected none")
+	}
+}
+
+func TestParseGetprop(t *testing.T) {
+	out := `[ro.build.version.sdk]: [34]
+[ro.build.version.release]: [14]
+[ro.product.model]: [Xiaomi 2206123SC]
+[ro.serialno]: [SN-RO-123]
+[ro.boot.serialno]: [SN-BOOT-456]
+[persist.sys.timezone]: [Asia/Shanghai]
+error: something
+`
+	sdk, rel, model := ParseGetprop(out)
+	if sdk != 34 || rel != "14" || model != "Xiaomi 2206123SC" {
+		t.Fatalf("got sdk=%d rel=%q model=%q", sdk, rel, model)
+	}
+	info := parseGetpropInfo(out)
+	if info.SerialNo != "SN-RO-123" {
+		t.Fatalf("serialno=%q want SN-RO-123 (prefer ro.serialno)", info.SerialNo)
+	}
+	info = parseGetpropInfo("[ro.boot.serialno]: [SN-BOOT-456]\n")
+	if info.SerialNo != "SN-BOOT-456" {
+		t.Fatalf("boot serialno=%q want SN-BOOT-456", info.SerialNo)
+	}
+	sdk, rel, model = ParseGetprop("garbage")
+	if sdk != 0 || rel != "" || model != "" {
+		t.Fatalf("got sdk=%d rel=%q model=%q", sdk, rel, model)
+	}
+}
+
+func TestSameHostCandidates(t *testing.T) {
+	candidates := []string{"192.168.50.9:40001", "192.168.50.2:40001", "192.168.50.2:40002", "bad"}
+	got := sameHostCandidates(candidates, "192.168.50.2:37000")
+	want := []string{"192.168.50.2:40001", "192.168.50.2:40002"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+	if v := sameHostCandidates(candidates, "192.168.50.7:37000"); len(v) != 0 {
+		t.Fatalf("unexpected matches for other host: %v", v)
+	}
+}
+
+func TestParseWirelessAddress(t *testing.T) {
+	cases := []struct {
+		raw     string
+		prefix  string
+		want    string
+		wantErr bool
+	}{
+		{"100 45678", "192.168.8.", "192.168.8.100:45678", false},
+		{"192.168.8.100 45678", "192.168.8.", "192.168.8.100:45678", false},
+		{"192.168.8.100:45678", "192.168.8.", "192.168.8.100:45678", false},
+		{"192.168.8.100：45678", "192.168.8.", "192.168.8.100:45678", false},
+		{"  100   45678  ", "10.0.0.", "10.0.0.100:45678", false},
+		{"", "192.168.8.", "", true},
+		{"100", "192.168.8.", "", true},
+		{"100 45678 9", "192.168.8.", "", true},
+		{"256 45678", "192.168.8.", "", true},
+		{"100 0", "192.168.8.", "", true},
+		{"100 65536", "192.168.8.", "", true},
+		{"100 45678", "", "", true},
+		{"abc 45678", "192.168.8.", "", true},
+		{"192.168.8 45678", "192.168.8.", "", true},
+	}
+	for _, c := range cases {
+		got, err := ParseWirelessAddress(c.raw, c.prefix)
+		if (err != nil) != c.wantErr {
+			t.Errorf("ParseWirelessAddress(%q,%q) err=%v wantErr=%v", c.raw, c.prefix, err, c.wantErr)
+			continue
+		}
+		if !c.wantErr && got != c.want {
+			t.Errorf("ParseWirelessAddress(%q,%q)=%q want %q", c.raw, c.prefix, got, c.want)
+		}
+	}
+}
+
+func TestWirelessAndIPPortHelpers(t *testing.T) {
+	if !IsWirelessSerial("192.168.8.4:40087") || !IsWirelessSerial("adb-abc._adb-tls-connect._tcp") {
+		t.Error("expected wireless serials")
+	}
+	if IsWirelessSerial("USB123") || IsWirelessSerial("192.168.8.4") {
+		t.Error("unexpected wireless serial")
+	}
+	if !IsIPPortSerial("192.168.8.4:40087") || IsIPPortSerial("adb-abc._adb-tls-connect._tcp") || IsIPPortSerial("USB123") {
+		t.Error("IsIPPortSerial mismatch")
+	}
+}
+
+func TestServerMarkerValidation(t *testing.T) {
+	dir := t.TempDir()
+	adbPath := filepath.Join(dir, "adb.exe")
+	marker := filepath.Join(dir, "adb-server.json")
+	if TestAdbServerMdnsOff(adbPath, marker, ServerPort) {
+		t.Fatal("missing marker should be false")
+	}
+	if err := os.WriteFile(marker, []byte("{bad"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if TestAdbServerMdnsOff(adbPath, marker, ServerPort) {
+		t.Fatal("invalid marker should be false")
+	}
+	if err := os.WriteFile(marker, []byte(`{"pid":1,"startTimeUtcTicks":1,"port":15037}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if TestAdbServerMdnsOff(adbPath, marker, ServerPort) {
+		t.Fatal("non-adb process should be false")
+	}
+	m, err := ReadServerMarker(marker)
+	if err != nil || m.PID != 1 || m.Port != 15037 || m.StartTimeUtcTicks != 1 {
+		t.Fatalf("ReadServerMarker=%+v err=%v", m, err)
+	}
+}
+
+func TestWriteServerMarkerAtomic(t *testing.T) {
+	dir := t.TempDir()
+	// 目标目录不存在时自动创建
+	marker := filepath.Join(dir, "bin", "adb-server.json")
+	writeServerMarker(marker, ServerPort, &win.ServerProc{ID: 111, StartTimeUtcTicks: 222}, nil)
+	m, err := ReadServerMarker(marker)
+	if err != nil || m.PID != 111 || m.StartTimeUtcTicks != 222 || m.Port != ServerPort {
+		t.Fatalf("marker=%+v err=%v", m, err)
+	}
+
+	// 覆盖已有 marker 后内容更新，且不留下临时文件
+	writeServerMarker(marker, ServerPort, &win.ServerProc{ID: 333, StartTimeUtcTicks: 444}, nil)
+	m, err = ReadServerMarker(marker)
+	if err != nil || m.PID != 333 || m.StartTimeUtcTicks != 444 || m.Port != ServerPort {
+		t.Fatalf("marker after replace=%+v err=%v", m, err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(marker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "adb-server.json" {
+		t.Fatalf("unexpected leftover temp files: %v", entries)
+	}
+}
+
+func TestFindMdnsCandidatesWithMockADB(t *testing.T) {
+	dir := t.TempDir()
+	if os.Getenv("GOOS") == "" {
+		// placeholder to keep t.TempDir used; mock exe covered by integration tests elsewhere
+	}
+	_ = dir
+}

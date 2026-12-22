@@ -1,0 +1,278 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func stateDir() string { return os.Getenv("MOCK_STATE_DIR") }
+
+func statePath(name string) string { return filepath.Join(stateDir(), name) }
+
+func readState(name string) string {
+	b, _ := os.ReadFile(statePath(name))
+	return strings.TrimRight(string(b), "\r\n")
+}
+
+func writeState(name, content string) {
+	_ = os.MkdirAll(stateDir(), 0o755)
+	_ = os.WriteFile(statePath(name), []byte(content), 0o644)
+}
+
+func appendLog(name, line string) {
+	_ = os.MkdirAll(stateDir(), 0o755)
+	f, err := os.OpenFile(statePath(name), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err == nil {
+		_, _ = f.WriteString(line + "\n")
+		_ = f.Close()
+	}
+}
+
+func logCall(name string, args []string) {
+	appendLog(name, strings.Join(args, " | "))
+}
+
+func removeDevice(serial string) {
+	devices := strings.Split(readState("devices.txt"), "\n")
+	var keep []string
+	for _, line := range devices {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) > 0 && fields[0] == serial {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	if len(keep) == 0 {
+		writeState("devices.txt", "")
+	} else {
+		writeState("devices.txt", strings.Join(keep, "\n")+"\n")
+	}
+}
+
+func addDevice(serial string) {
+	if strings.TrimSpace(serial) == "" {
+		return
+	}
+	devices := readState("devices.txt")
+	for _, line := range strings.Split(devices, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && fields[0] == serial {
+			return
+		}
+	}
+	line := serial + " device product:mock model:MockPhone device:mock transport_id:9\n"
+	writeState("devices.txt", devices+line)
+}
+
+func stopFakeServer() {
+	raw := strings.TrimSpace(readState("server-pid.txt"))
+	if raw != "" {
+		if pid, err := strconv.Atoi(raw); err == nil && pid > 0 {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+			}
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	_ = os.Remove(statePath("server-pid.txt"))
+}
+
+func startFakeServer() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cmd := exec.Command(exe, "fork-server", "server", "tcp:15037")
+	cmd.Env = os.Environ()
+	_ = cmd.Start()
+}
+
+func maybeAutoStartServer(args []string) {
+	if readState("auto-server.txt") == "" || len(args) == 0 {
+		return
+	}
+	switch args[0] {
+	case "version", "kill-server", "start-server", "fork-server":
+		return
+	}
+	if strings.TrimSpace(readState("server-pid.txt")) != "" {
+		return
+	}
+	startFakeServer()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.TrimSpace(readState("server-pid.txt")) != "" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func mockSerialNo(serial string) string {
+	if raw := readState("serialno-map.txt"); raw != "" {
+		for _, line := range strings.Split(raw, "\n") {
+			parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
+			if len(parts) == 2 && parts[0] == serial {
+				return strings.TrimSpace(parts[1])
+			}
+		}
+	}
+	if v := strings.TrimSpace(readState("serialno.txt")); v != "" {
+		return v
+	}
+	return "MOCK-SERIAL-001"
+}
+
+func mockSDK(serial string) string {
+	if raw := readState("sdk-map.txt"); raw != "" {
+		for _, line := range strings.Split(raw, "\n") {
+			parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
+			if len(parts) == 2 && parts[0] == serial {
+				return strings.TrimSpace(parts[1])
+			}
+		}
+	}
+	if sdk := strings.TrimSpace(readState("sdk.txt")); sdk != "" {
+		return sdk
+	}
+	return "34"
+}
+
+func runAdb(args []string) {
+	logCall("adb-calls.log", args)
+	maybeAutoStartServer(args)
+	if len(args) == 0 {
+		fmt.Println("Android Debug Bridge version 1.0.41-mock")
+		return
+	}
+	switch args[0] {
+	case "version":
+		fmt.Println("Android Debug Bridge version 1.0.41-mock")
+	case "devices":
+		fmt.Println("List of devices attached")
+		if d := readState("devices.txt"); d != "" {
+			fmt.Println(d)
+		}
+	case "mdns":
+		fmt.Println("List of discovered mdns services")
+		if m := readState("mdns.txt"); m != "" {
+			fmt.Println(m)
+		}
+	case "connect":
+		if len(args) < 2 {
+			os.Exit(1)
+		}
+		addr := args[1]
+		failCount := 0
+		if raw := strings.TrimSpace(readState("connect-fail-count.txt")); raw != "" {
+			failCount, _ = strconv.Atoi(raw)
+		}
+		if failCount > 0 {
+			writeState("connect-fail-count.txt", strconv.Itoa(failCount-1))
+			fmt.Printf("failed to connect to '%s': Connection refused\n", addr)
+			os.Exit(1)
+		}
+		if readState("connect-fail.txt") != "" {
+			fmt.Printf("failed to connect to '%s': Connection refused\n", addr)
+			os.Exit(1)
+		}
+		serial := readState("connect-serial.txt")
+		if serial == "" {
+			serial = addr
+		}
+		addDevice(serial)
+		fmt.Printf("connected to %s\n", addr)
+	case "disconnect":
+		if len(args) >= 2 && args[1] != "" {
+			target := args[1]
+			removeDevice(target)
+			fmt.Printf("disconnected %s\n", target)
+			return
+		}
+		writeState("devices.txt", "")
+		fmt.Println("disconnected everything")
+	case "pair":
+		if len(args) < 3 {
+			os.Exit(1)
+		}
+		appendLog("pair-args.log", args[1]+" "+args[2])
+		if readState("pair-fail.txt") != "" {
+			fmt.Println("Failed: Wrong password or connection was dropped.")
+			os.Exit(1)
+		}
+		fmt.Printf("Successfully paired to %s [guid=adb-mock]\n", args[1])
+	case "kill-server":
+		appendLog("server-calls.log", "kill-server")
+		stopFakeServer()
+	case "start-server":
+		appendLog("server-calls.log", "start-server")
+		startFakeServer()
+		fmt.Println("daemon started successfully")
+	case "fork-server":
+		writeState("server-pid.txt", strconv.Itoa(os.Getpid()))
+		for {
+			time.Sleep(time.Hour)
+		}
+	default:
+		if len(args) >= 4 && args[0] == "-s" && args[2] == "shell" && args[3] == "getprop" {
+			serial := args[1]
+			fmt.Printf("[ro.build.version.sdk]: [%s]\n", mockSDK(serial))
+			fmt.Println("[ro.build.version.release]: [14]")
+			fmt.Println("[ro.product.model]: [MockPhone 2206123SC]")
+			fmt.Printf("[ro.serialno]: [%s]\n", mockSerialNo(serial))
+			return
+		}
+		fmt.Println("mock adb:", strings.Join(args, " "))
+	}
+}
+
+func runScrcpy(args []string) {
+	logCall("scrcpy-calls.log", args)
+	if len(args) > 0 && (args[0] == "--version" || args[0] == "-v") {
+		fmt.Println("scrcpy 5.1-mock")
+		return
+	}
+	fmt.Println("[server] WARN: Could not get initial audio timestamp")
+	fmt.Println("[server] INFO: Mock scrcpy started")
+	modesRaw := readState("scrcpy-modes.txt")
+	var modes []string
+	for _, line := range strings.Split(modesRaw, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			modes = append(modes, s)
+		}
+	}
+	mode := "exit0"
+	if len(modes) > 0 {
+		mode = modes[0]
+		writeState("scrcpy-modes.txt", strings.Join(modes[1:], "\n"))
+	}
+	switch mode {
+	case "exit2":
+		writeState("devices.txt", "")
+		fmt.Println("WARN: Device disconnected")
+		os.Exit(2)
+	case "sleep":
+		writeState("scrcpy-pid.txt", strconv.Itoa(os.Getpid()))
+		time.Sleep(60 * time.Second)
+	default:
+		time.Sleep(100 * time.Millisecond)
+		os.Exit(0)
+	}
+}
+
+func main() {
+	base := strings.ToLower(filepath.Base(os.Args[0]))
+	if base == "scrcpy.exe" {
+		runScrcpy(os.Args[1:])
+		return
+	}
+	runAdb(os.Args[1:])
+}

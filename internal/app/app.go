@@ -1,0 +1,314 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"phonemic/internal/adb"
+	"phonemic/internal/audio"
+	"phonemic/internal/cli"
+	"phonemic/internal/config"
+	"phonemic/internal/console"
+	"phonemic/internal/scrcpy"
+	"phonemic/internal/session"
+)
+
+const Version = "1.0.0"
+
+// Run 是 PhoneMic 主程序入口。
+func Run(opts *cli.Options, root string) int {
+	con := console.New()
+	return runWithConsole(opts, root, con)
+}
+
+func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitCode int) {
+	defer func() {
+		if opts.PauseOnError && exitCode != 0 {
+			con.Plain("")
+			con.Color("按 Enter 键关闭窗口……", console.AttrYellow)
+			_, _ = con.ReadLine("")
+		}
+	}()
+
+	adb.SetEnv(adb.ServerPort)
+	paths := ResolvePaths(root)
+	if opts.Status {
+		return showStatus(paths, con)
+	}
+	cfg := config.Load(paths.Config, con)
+	save := func(c *config.Config) error { return config.Save(paths.Config, c) }
+
+	if opts.Pair {
+		if _, err := os.Stat(paths.Adb); err != nil {
+			con.Bad("缺少 " + paths.Adb)
+			return 1
+		}
+		if err := adb.InvokeWirelessPair(paths.Adb, cfg, save, con); err != nil {
+			con.Bad(err.Error())
+			return 1
+		}
+		return 0
+	}
+	if opts.RestoreAudio {
+		lock, err := session.EnterLock(paths.Lock)
+		if err != nil {
+			con.Bad(err.Error())
+			return 1
+		}
+		defer session.Release(lock)
+		stopStaleScrcpyProcesses(paths, con)
+		did, err := audio.RestoreAudioDefaults(paths.AudioState, false, con)
+		if err != nil {
+			con.Bad(err.Error())
+			return 1
+		}
+		if !did {
+			con.Plain("没有发现需要恢复的音频设备备份。")
+		}
+		return 0
+	}
+	if opts.Probe {
+		lock, err := session.EnterLock(paths.Lock)
+		if err != nil {
+			con.Bad(err.Error())
+			return 1
+		}
+		defer session.Release(lock)
+		probeCtx, stopProbe := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stopProbe()
+		if _, err := audio.InvokeProbe(probeCtx, cfg, save, con); err != nil {
+			if errors.Is(err, context.Canceled) || probeCtx.Err() != nil {
+				return 0
+			}
+			con.Bad(err.Error())
+			return 1
+		}
+		return 0
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	exitCode = runMain(ctx, opts, paths, cfg, save, con)
+	stop()
+	if exitCode == 0 {
+		con.Plain("")
+		con.Color("已停止。", console.AttrCyan)
+	}
+	return exitCode
+}
+
+func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save func(*config.Config) error, con *console.Console) (exitCode int) {
+	lockTaken := false
+	var lock *session.Lock
+	var serverGuard *adbServerJob
+
+	defer func() {
+		if !lockTaken {
+			return
+		}
+		if _, err := os.Stat(paths.AudioState); err == nil {
+			if _, err := audio.RestoreAudioDefaults(paths.AudioState, false, con); err != nil {
+				con.Bad(err.Error())
+				if exitCode == 0 {
+					exitCode = 1
+				}
+			}
+		}
+		// 关闭独立 Job，结束本工具的 15037 专用 ADB server（正常退出与强关都不残留）。
+		if serverGuard != nil {
+			serverGuard.close()
+		}
+		session.Release(lock)
+	}()
+
+	fail := func(msg string) int {
+		con.Bad(msg)
+		return 1
+	}
+
+	if _, err := os.Stat(paths.Adb); err != nil {
+		return fail("缺少 " + paths.Adb)
+	}
+	if _, err := os.Stat(paths.Scrcpy); err != nil {
+		return fail("缺少 " + paths.Scrcpy)
+	}
+	if opts.ScreenOff && opts.KeepAwake {
+		return fail("不能同时使用 -ScreenOff 和 -KeepAwake：前者熄屏，后者保持屏幕点亮。")
+	}
+
+	var err error
+	lock, err = session.EnterLock(paths.Lock)
+	if err != nil {
+		return fail(err.Error())
+	}
+	lockTaken = true
+	_ = lock
+
+	// 清理上次异常退出（如直接关闭窗口强杀）残留的本项目 scrcpy 进程，再恢复残留备份的默认录音设备
+	stopStaleScrcpyProcesses(paths, con)
+	if _, err := os.Stat(paths.AudioState); err == nil {
+		con.Warn("检测到上次异常退出留下的音频设备备份，先恢复默认设备……")
+		if _, err := audio.RestoreAudioDefaults(paths.AudioState, true, con); err != nil {
+			con.Bad(err.Error())
+			return 1
+		}
+	}
+
+	con.Title("手机话筒：连接手机")
+	printAdbReady := func() {
+		con.Color(fmt.Sprintf("  已按“禁止 mDNS 自动重连”模式准备好本工具专用 ADB 服务（端口 %d，不影响其他 ADB 工具和手机上的“无线调试”开关）；它随本程序退出自动结束。", adb.ServerPort), console.AttrDarkGray)
+	}
+	serverGuard = &adbServerJob{}
+	if guard, jobErr := newAdbServerJob(); jobErr != nil {
+		con.Warn("无法创建 ADB 服务退出清理 Job（" + jobErr.Error() + "）；正常退出时会显式结束专用 ADB 服务，但强关时可能无法自动结束。")
+	} else {
+		serverGuard = guard
+	}
+	ready, restarted := serverGuard.start(paths, con)
+	if ready && restarted && serverGuard.protected() {
+		printAdbReady()
+	}
+	device, err := adb.ResolveDevice(ctx, paths.Adb, opts.Mode, opts.Serial, opts.Address, opts.WaitSec, cfg, con)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return 0
+		}
+		return fail(err.Error())
+	}
+	info := adb.GetDeviceInfo(paths.Adb, *device)
+	connType := "USB"
+	if device.Wireless {
+		connType = "无线"
+	}
+	con.Ok(fmt.Sprintf("设备：%s（Android %s，SDK %d）  %s %s", info.Model, info.Release, info.SDK, connType, device.Serial))
+	if info.SDK < 30 || info.SDK == 0 {
+		return fail(fmt.Sprintf("手机 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
+	}
+	if info.SDK == 30 {
+		con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")
+	}
+
+	virtualPair := audio.FindVirtualPair(cfg.VirtualPair)
+	if virtualPair == nil {
+		return fail("找不到可用的虚拟声卡端点（Steam Streaming Microphone / VB-CABLE / 网易虚拟音频设备）。")
+	}
+
+	cfg.LastSerial = device.Serial
+	if device.Wireless {
+		cfg.LastMode = "Wireless"
+	} else {
+		cfg.LastMode = "Usb"
+	}
+	// 只把 IP:端口 形式写入 LastWirelessAddress；mDNS 自动连接的序列号（adb-xxx._adb-tls-connect._tcp）不能用于 adb connect
+	if device.Wireless && adb.IsIPPortSerial(device.Serial) {
+		cfg.LastWirelessAddress = device.Serial
+	}
+	if err := save(cfg); err != nil {
+		return fail(err.Error())
+	}
+
+	con.Ok(fmt.Sprintf("虚拟声卡：%s（输出端 '%s' / 录音端 '%s'）", virtualPair.Label, virtualPair.Render.Name, virtualPair.Capture.Name))
+	appRouteRenderID := ""
+	if !opts.NoSwitchDefault {
+		if err := audio.SwitchAudioToVirtual(*virtualPair, paths.AudioState); err != nil {
+			return fail(err.Error())
+		}
+		appRouteRenderID = virtualPair.Render.ID
+		con.Ok("已临时把系统默认录音（麦克风）切到虚拟声卡（默认播放/扬声器保持不变，退出时自动恢复）。")
+		con.Color("  scrcpy 的声音会按应用单独路由到虚拟声卡输出端，不会改动系统默认播放设备。", console.AttrDarkGray)
+	} else {
+		con.Warn("已指定 -NoSwitchDefault：不修改默认录音设备，也不自动设置 scrcpy.exe 的按应用输出路由。")
+		con.Color("  请确认 Windows“应用音量和设备偏好”里 scrcpy.exe 的输出是虚拟声卡，且会议软件麦克风选择虚拟录音端。", console.AttrDarkGray)
+	}
+
+	con.Plain("")
+	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)
+	con.Color("  手机话筒运行中。按 Ctrl+C 停止，停止后会自动恢复默认录音（麦克风）设备。", console.AttrGreen)
+	con.Color(fmt.Sprintf("  会议/录音软件里的麦克风请选择：“%s”", virtualPair.Dshow), console.AttrGreen)
+	con.Color("  建议戴耳机，避免电脑扬声器声音进入手机麦克风造成回声。", console.AttrDarkGray)
+	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)
+	con.Plain("")
+
+	for {
+		if serverGuard != nil {
+			serverGuard.verify(paths, con)
+		}
+		scOpts := scrcpy.Options{
+			ScrcpyPath:    paths.Scrcpy,
+			ScrcpyDir:     paths.ScrcpyDir,
+			Serial:        device.Serial,
+			Source:        opts.Source,
+			Codec:         opts.Codec,
+			BitRate:       opts.BitRate,
+			BufferMs:      opts.BufferMs,
+			ScreenOff:     opts.ScreenOff,
+			KeepAwake:     opts.KeepAwake,
+			RouteRenderID: appRouteRenderID,
+			Stop:          ctx.Done(),
+		}
+		code, stopped, runErr := scrcpy.RunOnce(scOpts, con)
+		if runErr != nil {
+			return fail("启动 scrcpy 失败：" + runErr.Error())
+		}
+		if stopped {
+			return 0
+		}
+		// 退出码 2 = 设备连接断开（adb 掉线 / 设备端 adbd 重启）。
+		// 小米 HyperOS 等系统在锁屏 / 解锁时会重启 adbd，导致一次短暂断开；这里等设备回来后自动重启采音。
+		if code == 2 && opts.ReconnectSec > 0 {
+			con.Warn("与手机的连接已断开（scrcpy 退出码 2）。")
+			con.Plain("  小米 HyperOS 等系统在锁屏 / 解锁时会重启 adbd，ADB 会短暂断开一下；不是麦克风异常。")
+			con.Color(fmt.Sprintf("  正在等待设备重连并自动恢复采音（最多 %d 秒，按 Ctrl+C 停止）……", opts.ReconnectSec), console.AttrYellow)
+			reconnected := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
+			if ctx.Err() != nil {
+				return 0
+			}
+			if reconnected != nil {
+				reconnectedInfo := adb.GetDeviceInfo(paths.Adb, *reconnected)
+				if reconnectedInfo.SDK < 30 || reconnectedInfo.SDK == 0 {
+					return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", reconnectedInfo.SDK, reconnectedInfo.Release))
+				}
+				if reconnectedInfo.SDK == 30 {
+					con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")
+				}
+				device = reconnected
+				info = reconnectedInfo
+				if device.Wireless {
+					cfg.LastMode = "Wireless"
+				} else {
+					cfg.LastMode = "Usb"
+				}
+				cfg.LastSerial = device.Serial
+				if device.Wireless && adb.IsIPPortSerial(device.Serial) {
+					cfg.LastWirelessAddress = device.Serial
+				}
+				if err := save(cfg); err != nil {
+					return fail(err.Error())
+				}
+				con.Ok(fmt.Sprintf("设备已重新连接：%s，继续采音。", device.Serial))
+				continue
+			}
+			con.Bad(fmt.Sprintf("等待 %d 秒后设备仍未重新连接。", opts.ReconnectSec))
+			con.Plain("  • 无线：确认手机“无线调试”仍开启、手机与电脑在同一 Wi-Fi；端口变化时可双击“启动无线ADB配对.lnk”只填新的连接端口（通常无需重新配对）。")
+			con.Plain("  • 有线：确认数据线仍连接，手机已解锁并允许 USB 调试。")
+			con.Plain("  • 不需要自动重连可加参数 -ReconnectSec 0。")
+			code = 2
+		} else if code != 0 {
+			// 保留退出码用于错误提示
+		}
+		if code != 0 {
+			con.Bad(fmt.Sprintf("scrcpy 退出码：%d", code))
+			con.Plain("常见原因：")
+			con.Plain("  • 手机未解锁（Android 11 必须在启动时解锁）")
+			con.Plain("  • 手机上其他应用占用了麦克风（通话、录音、语音助手等）")
+			con.Plain("  • 部分厂商系统（如小米）拦截了后台/ADB 采音（尝试 -Source mic-voice-communication，或在开发者选项里允许“USB 调试（安全设置）”）")
+			con.Plain("  • 无线/有线 ADB 掉线：默认会自动等待重连（-ReconnectSec），也可重新运行脚本")
+			return code
+		}
+		return 0
+	}
+}

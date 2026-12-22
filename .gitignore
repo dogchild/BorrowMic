@@ -1,0 +1,42 @@
+# ===== 项目专用 =====
+# scrcpy 便携包：二进制体积大，由使用者自行下载放到 scrcpy/，不纳入 Git
+/scrcpy/
+
+# 本机运行时生成 / 构建产物
+/bin/
+/PhoneMic.exe
+# 本机配置（保存上次无线地址、探测时间等）及其损坏备份
+/config.json
+/config.json.corrupt-*
+
+# ===== 操作系统 =====
+.DS_Store
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+System Volume Information/
+
+# ===== 编辑器 / IDE =====
+.vscode/
+.idea/
+.vs/
+*.swp
+*.swo
+*~
+*.code-workspace
+*.suo
+*.user
+*.userosscache
+
+# ===== 构建 / 临时 / 日志 =====
+obj/
+*.log
+*.tmp
+*.temp
+logs/
+tmp/
+temp/
+
+# ===== 本地环境 / 密钥 =====
+.env
+.env.*

@@ -1,0 +1,110 @@
+# PhoneMic（手机当话筒）
+
+把 Android 11+ 手机当作 Windows 电脑麦克风使用的本地工具。手机端无需安装 App；电脑端是纯 Go 单文件程序 `PhoneMic.exe`，通过 scrcpy 采集手机音频，并复用本机已有的虚拟声卡，让会议、录音软件可以直接把手机当作麦克风输入。
+
+## 功能特点
+
+- 手机端 0 安装、无需 root，不依赖浏览器或扫码页面。
+- 支持 USB 有线 ADB 和局域网无线 ADB，断线后可自动等待重连。
+- 使用便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
+- 复用 `Steam Streaming Microphone` 虚拟声卡，不安装新驱动；运行期间只临时切换默认录音，退出时恢复原默认录音。
+- 正常退出或强制关闭时，通过 Windows Job Object 自动结束 scrcpy 和本工具专用 ADB server。
+- 一个 `PhoneMic.exe` 即可运行，附带无线配对和音频恢复快捷方式。
+
+## 工作原理
+
+手机端不需要安装 App。程序通过 ADB 临时启动 scrcpy-server，以 shell 身份调用 Android 音频接口采集麦克风，再由电脑端的 `scrcpy.exe` 播放到虚拟声卡；会议或录音软件从对应的虚拟录音端读取声音。
+
+```text
+手机麦克风
+   │  scrcpy-server（ADB 临时启动，无 APK）
+   ▼
+scrcpy.exe（Opus 音频）
+   ▼
+Steam Streaming Microphone（虚拟回环设备）
+   ├─ 输出端：只接收 scrcpy 的音频
+   └─ 录音端：暴露给会议 / 录音软件
+```
+
+虚拟声卡是必要环节：scrcpy 只能把声音输出到 Windows 播放端点，需要借助虚拟回环设备把声音送进麦克风输入。程序运行期间不会修改系统默认播放设备，只临时切换默认录音，并把 scrcpy 的输出按应用路由到虚拟声卡。
+
+## 环境要求
+
+- Windows 10/11 x64
+- Android 11（SDK 30）及以上，手机开启“开发者选项”和“USB 调试”
+- scrcpy v5.1 Windows x64 便携包，放在项目根目录的 `scrcpy\`
+- 虚拟声卡端点：推荐使用已有的 `Steam Streaming Microphone`（也支持 VB-CABLE、网易虚拟音频设备）
+- 仅在运行 `-Probe` 时需要 `ffmpeg`
+- 从源码构建需要 Go 1.27+（运行已构建的 `PhoneMic.exe` 不需要安装 Go）
+
+## 快速开始
+
+### 1. 获取程序
+
+仓库不跟踪 `PhoneMic.exe` 和 `scrcpy\` 二进制文件：
+
+1. 从 [scrcpy 官方发布页](https://github.com/Genymobile/scrcpy/releases) 下载 v5.1 Windows x64 版本，解压到项目根目录，使 `scrcpy\scrcpy.exe`、`scrcpy\adb.exe`、`scrcpy\scrcpy-server` 存在。
+2. 从源码构建：
+
+```powershell
+.\build.ps1
+```
+
+构建产物为根目录下的 `PhoneMic.exe`。需要重新构建时：将 Go 加入 PATH，然后在 PowerShell 7 中运行。
+
+### 2. 连接手机
+
+- **USB（推荐）**：用支持数据传输的 USB 线连接电脑，在手机上勾选“始终允许 USB 调试”并确认。
+- **无线**：手机和电脑连接同一 Wi-Fi，打开手机的“无线调试”，双击 `启动无线ADB配对.lnk`，按提示输入配对地址、配对码和连接地址。输入 IP 与端口时用空格分隔，例如 `100 45678`。
+
+### 3. 开始使用
+
+双击或运行 `PhoneMic.exe`：
+
+```powershell
+.\PhoneMic.exe
+```
+
+程序启动后，在会议或录音软件中选择 `麦克风 (Steam Streaming Microphone)` 作为麦克风；扬声器保持使用耳机或真实扬声器（不要选择 `Steam Streaming Microphone` 输出端，否则会形成回声）。按 `Ctrl+C` 正常停止；如果程序异常退出，可双击 `恢复默认音频设备.lnk` 恢复默认录音。
+
+## 常用参数
+
+| 参数 | 说明 |
+| --- | --- |
+| 无参数 | 自动模式，优先 USB，否则尝试无线连接 |
+| `-Mode Auto\|Usb\|Wireless` | 指定连接模式 |
+| `-Pair` | 启动无线 ADB 配对向导 |
+| `-Status` | 只读查看设备、音频端点、配置与运行诊断 |
+| `-RestoreAudio` | 恢复上次保存的默认录音设备 |
+| `-Probe` | 探测可用的虚拟声卡回环（需要 ffmpeg） |
+| `-Source <来源>` | 指定 Android 音频源，默认 `mic` |
+| `-ReconnectSec <秒>` | 断线后自动重连等待时间，默认 `60`，`0` 关闭 |
+| `-PauseOnError=false` | 出错退出时不等待按 Enter（默认开启出错暂停） |
+| `-Help` | 显示完整参数帮助 |
+
+完整参数、配对步骤、音频路由说明和故障排查见 [Docs/使用说明.md](Docs/使用说明.md)。
+
+## 文档
+
+- [使用说明](Docs/使用说明.md)：安装、连接、完整参数、工作原理、故障排查与卸载
+
+## 注意事项
+
+- 使用 `-ScreenOff` / `-KeepAwake` 等带控制通道的功能时，部分厂商可能还要求打开“USB 调试（安全设置）”。
+- 部分 Android 厂商系统在锁屏/解锁时会重启 adbd，导致无线 ADB 短暂断开；程序默认会等待设备重连并自动重启音频采集。
+- 程序只修改默认录音设备，不修改系统默认播放设备；退出时会把默认录音恢复为运行前的设备。
+- 手动调用 `scrcpy\adb.exe` 时请设置 `ANDROID_ADB_SERVER_PORT=15037` 和 `ADB_MDNS_AUTO_CONNECT=0`，避免影响或连接到其他 ADB server。
+
+## 许可与致谢
+
+本项目源码、构建脚本和快捷方式基于 [Apache License 2.0](LICENSE) 发布。
+
+音频采集基于 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) v5.1：
+
+- Copyright (C) 2018 Genymobile
+- Copyright (C) 2018-2026 Romain Vimont
+- 许可：Apache License 2.0，scrcpy 的许可文本随包保存在 `scrcpy\LICENSE.txt`
+
+`scrcpy\` 目录不纳入 Git 仓库；下载或分发整合包时请保留 scrcpy 的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可。
+
+Copyright 2026 PhoneMic contributors

@@ -1,0 +1,103 @@
+# AGENTS.md
+
+本文件供在此仓库工作的 AI 编程代理阅读。项目介绍见 `README.md`，完整使用说明见 `Docs/使用说明.md`。保持本文件简短，只记录会影响实现决策的项目地图、约束和验证方法；不写过程性状态、单台测试机细节或完整函数清单。
+
+## 项目定位
+
+PhoneMic 是把 Android 11+ 手机当作 Windows 电脑麦克风的本地工具：
+
+- 手机端不安装 App、不使用浏览器或扫码页面；通过 `scrcpy\` 中的 scrcpy v5.1（便携包，含 `adb.exe`、`scrcpy-server`）临时启动服务端，以 shell 身份调用 Android `AudioRecord` 采集音频。
+- 电脑端是纯 Go 单可执行文件 `PhoneMic.exe`（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗。
+- 支持 USB 有线 ADB 和局域网无线 ADB；复用本机已有的虚拟声卡（优先 `Steam Streaming Microphone`，也识别 VB-CABLE、网易虚拟音频设备），不安装驱动。
+- 运行时只临时切换默认录音（Capture），不修改系统默认播放（Render）；把 `scrcpy.exe` 的输出按应用路由到虚拟输出端，退出时恢复原默认录音。
+- 启动入口：直接运行 `PhoneMic.exe`；`启动无线ADB配对.lnk`、`恢复默认音频设备.lnk` 分别对应 `-Pair`、`-RestoreAudio`。出错暂停 `-PauseOnError` 默认开启，显式 `-PauseOnError=false` 关闭（包括参数解析错误路径）。
+
+## 技术栈与目录
+
+Go 1.27.5，模块名 `phonemic`，仅依赖 `golang.org/x/sys`。Windows 集成使用 Go 系统调用、COM 和 WinRT；子进程清理使用 Windows Job Object。
+
+| 路径 | 职责 |
+| --- | --- |
+| `cmd/phonemic/` | 程序入口、版本输出、解析参数和出错暂停 |
+| `internal/cli/` | 参数定义、校验与 Usage |
+| `internal/config/` | `config.json` 读写、兼容旧字段、原子保存与损坏备份 |
+| `internal/console/` | 控制台 Unicode 输出（`WriteConsoleW`） |
+| `internal/win/` | 进程/端口查询、COM 辅助、Job Object、挂起创建子进程与逐行输出 |
+| `internal/audio/` | 音频端点发现、默认录音备份/切换/恢复、按应用输出路由、ffmpeg 回环探测 |
+| `internal/adb/` | 专用 ADB server 生命周期、设备发现、mDNS、配对与重连身份校验 |
+| `internal/scrcpy/` | scrcpy 参数、启动、警告过滤、按应用路由轮询与退出码传递 |
+| `internal/session/` | `bin\session.lock` 原子抢锁、失效锁清理与会话识别 |
+| `internal/app/` | 主流程、`-Pair`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
+
+运行文件不纳入 Git：`scrcpy/`、`PhoneMic.exe`、`bin/`、`config.json`。`build.ps1` 构建根目录 `PhoneMic.exe` 并恢复当前终端的 Go 环境变量。
+
+## 核心流程
+
+1. 抢 `bin\session.lock`，清理本项目残留的 scrcpy/adb shell；如有残留 `bin\audio-state.json` 先恢复默认录音。
+2. 初始化本工具专用的 15037 ADB server（关闭 mDNS 自动连接），校验/更新 `bin\adb-server.json`，并纳入独立 Job Object。
+3. 解析设备（Auto 优先 USB；无线依次尝试已有在线设备、`LastWirelessAddress`、mDNS），读取 `getprop` 并要求 Android SDK ≥30。
+4. 查找虚拟声卡，备份默认录音、切换 Capture 角色 0/1/2 并轮询回读校验。
+5. 以挂起方式启动 `scrcpy.exe`，纳入独立 Job Object 后恢复运行；按应用把输出路由到虚拟声卡；处理设备断线后的自动重连。
+6. 退出时恢复默认录音并校验，关闭 ADB server Job，释放会话锁。强关时由 Windows 内核关闭两个 Job 句柄完成清理。
+
+`-Pair`、`-Status`、`-RestoreAudio`、`-Probe` 是独立分支，不启动主会话。`-Status` 必须保持只读；`-Probe` 会临时切换默认播放并恢复；`-RestoreAudio` 会清理失效锁并恢复音频。
+
+## 必须保持的约束
+
+- 不得引入需要手机安装 App、浏览器或扫码页面的方案。
+- 只使用 `scrcpy\` 内的 `scrcpy.exe` 和 `adb.exe`，不依赖系统全局 adb；不安装驱动、全局命令或修改系统音频端点列表。
+- 专用 ADB server 使用 `ANDROID_ADB_SERVER_PORT=15037` 和 `ADB_MDNS_AUTO_CONNECT=0`；只操作 15037 server，绝不触碰 5037 端口上的其他 server。
+- 不要重新引入看门狗、`targetSerial` 或 `adb disconnect` 调用；无线连接由专用 server 退出自然断开。
+- scrcpy 和 ADB server 必须各用一个独立的 `KILL_ON_JOB_CLOSE` Job Object，不能共用；scrcpy 必须挂起创建、纳入 Job 后再恢复主线程。纳管失败时继续运行但明确告警。
+- 音频切换只改默认录音（Capture 0/1/2），系统默认播放始终不改；`bin\audio-state.json` 必须原子写入，恢复失败时保留备份，不能丢失恢复依据。
+- `bin\adb-server.json` 和 `config.json` 同样原子写入；`config.Load` 负责损坏备份，`-Status` 必须使用只读加载，不能生成 `.corrupt-*` 或修改文件。
+- `-Pair` 不重启/关闭 ADB server；配对地址输入使用空格分隔 IP 与端口，自动补全本机内网 IPv4 前缀；配对后只自动连接与配对地址同一 IP 的 mDNS 候选。
+- `-Status` 不抢锁、不改音频、不写文件；原本没有 15037 server 且无活动会话时，需清理查询临时拉起的 server；配置损坏、缺少 scrcpy/adb 或找不到虚拟声卡时退出码为 1。
+- 不把单台测试机的具体设备名、探测数值或日期结论写进 `README.md`、`AGENTS.md` 等公开文档；未真机验证的能力不得写成已验证。
+- `README.md` 不引用 `AGENTS.md`。更新用户可见行为时同步更新 `README.md` 和 `Docs/使用说明.md`。
+
+## 常见坑
+
+- **COM 线程**：`internal/audio` 使用固定 `runtime.LockOSThread` 的 MTA goroutine 调用 COM，接口指针用 `unsafe.Pointer` 并注意 `Release`，不要跨 goroutine 传递裸 COM 指针。
+- **按应用路由**：AudioPolicyConfig 接口 IID 随 Windows 版本变化（Windows 10 与 Windows 11 不同），Set/Get 的 vtable 索引是 25/26；目标进程尚无音频会话时返回 `E_INVALIDARG`，需轮询，且每个新 scrcpy PID 都要重新设置，持久化偏好不会自动生效。细节以 `internal/audio/router.go` 为准。
+- **`-Probe` 的 ffmpeg 参数**：dshow 输入必须写成 `-i audio=<设备名>`，不要在值里再包一层英文双引号。
+- **子进程输出**：使用无固定行长度上限的 `lineWriter`，并设置 `cmd.WaitDelay=1s`，避免孙进程占用管道时拖住退出或重连；退出码从 `cmd.ProcessState` 读取。
+- **重连校验**：锁屏/解锁时部分厂商会重启 adbd，无线端口和序列号形式可能变化；重连必须使用 `getprop` 的 `ro.serialno`（缺失回退 `ro.boot.serialno`，再不行才比较型号）确认是同一台手机，要求唯一候选并复检 SDK ≥30。
+- **测试后清理**：真实音频、`-Probe`、强关测试后必须恢复测试前原默认音频，并确认无残留 `scrcpy.exe`、`PhoneMic.exe`、15037 `adb.exe fork-server`、`bin\audio-state.json`、`bin\session.lock`；可能残留失效的 `bin\adb-server.json` 属正常。
+
+## 常用命令
+
+在项目根目录执行：
+
+```powershell
+.\build.ps1                          # 构建 PhoneMic.exe
+gofmt -l .
+go vet ./...
+go test -count=1 ./...               # 单元与 Mock 端到端
+.\PhoneMic.exe --version
+.\PhoneMic.exe -Status
+.\PhoneMic.exe -Probe                # 需要 ffmpeg
+.\PhoneMic.exe -RestoreAudio
+.\PhoneMic.exe -Pair
+
+# 可选真实环境测试（会临时修改默认音频/启动真实 ADB server）
+$env:PHONEMIC_LIVE_AUDIO_TEST = '1'; go test ./internal/audio -run Live -v; Remove-Item Env:PHONEMIC_LIVE_AUDIO_TEST
+$env:PHONEMIC_LIVE_ADB_TEST = '1';   go test ./internal/adb -run Live -v;   Remove-Item Env:PHONEMIC_LIVE_ADB_TEST
+
+# 手动排查 ADB 时必须同时设置两个环境变量，结束后关闭临时 server
+$env:ANDROID_ADB_SERVER_PORT = '15037'
+$env:ADB_MDNS_AUTO_CONNECT = '0'
+.\scrcpy\adb.exe devices -l
+.\scrcpy\adb.exe kill-server
+```
+
+不要运行 `.\scrcpy\adb.exe pair --help`（可能等待交互输入）。Mock 测试位于 `internal/app/testdata/mock`，通过 `MOCK_STATE_DIR` 下的 `devices.txt`、`mdns.txt`、`scrcpy-modes.txt` 等文件驱动。
+
+## 验证与 Git 约定
+
+- 修改后至少通过 `gofmt -w .`、`go vet ./...`、`go test -count=1 ./...`、`.\build.ps1` 和 `.\PhoneMic.exe --version`。
+- 改音频逻辑：运行真实音频 live 测试或 `-Probe`，确认默认播放未变、默认录音恢复、备份删除。
+- 改 ADB server / Job / 子进程清理：除 Mock 集成测试外，再运行真实 ADB live 测试；能连接真机时验证正常退出与强关后无残留进程。
+- 改设备/状态逻辑：运行 `.\PhoneMic.exe -Status`，确认无误写、默认音频正常且退出后无临时 15037 server。
+- 只有真机实测后才能声称对应真机场景通过；测试结果由维护者在仓库外单独记录。
+- 仓库为独立 Git 仓库，主分支 `main`。按一个完整可验证的改动提交，信息用 `<type>(<scope>): <中文摘要>`；不提交 `scrcpy/`、`PhoneMic.exe`、`bin/`、`config.json`、日志或临时文件。需要并行副本时使用 worktree 并完整复制忽略资源，不要用 Junction 共享 `scrcpy/` 或 `config.json`。

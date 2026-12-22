@@ -1,0 +1,810 @@
+package app
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"phonemic/internal/audio"
+	"phonemic/internal/config"
+	"phonemic/internal/win"
+)
+
+var (
+	buildOnce sync.Once
+	buildErr  error
+	mockExe   string
+	appExe    string
+	buildDir  string
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if buildDir != "" {
+		_ = os.RemoveAll(buildDir)
+	}
+	os.Exit(code)
+}
+
+func ensureBuilt(t *testing.T) (string, string) {
+	t.Helper()
+	buildOnce.Do(func() {
+		if _, err := exec.LookPath("go"); err != nil {
+			buildErr = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "phonemic-test-bin-")
+		if err != nil {
+			buildErr = err
+			return
+		}
+		buildDir = dir
+		mockExe = filepath.Join(dir, "mock.exe")
+		appExe = filepath.Join(dir, "PhoneMic.exe")
+		cmd := exec.Command("go", "build", "-o", mockExe, "./testdata/mock")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			buildErr = &buildError{op: "mock", out: string(out), err: err}
+			return
+		}
+		cmd = exec.Command("go", "build", "-o", appExe, "../../cmd/phonemic")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			buildErr = &buildError{op: "app", out: string(out), err: err}
+			return
+		}
+	})
+	if buildErr != nil {
+		t.Skipf("无法构建测试用可执行文件：%v", buildErr)
+	}
+	return mockExe, appExe
+}
+
+type buildError struct {
+	op  string
+	out string
+	err error
+}
+
+func (e *buildError) Error() string { return e.op + ": " + e.err.Error() + " " + e.out }
+
+type mockRoot struct {
+	root     string
+	stateDir string
+	env      []string
+}
+
+func copyFile(t *testing.T, src, dst string) {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setupMockRoot(t *testing.T) *mockRoot {
+	t.Helper()
+	if audio.FindVirtualPair("") == nil {
+		t.Skip("本机没有 Steam/VB-CABLE/网易虚拟声卡端点，跳过主流程集成测试")
+	}
+	mock, appBin := ensureBuilt(t)
+	root := t.TempDir()
+	copyFile(t, appBin, filepath.Join(root, "PhoneMic.exe"))
+	copyFile(t, mock, filepath.Join(root, "scrcpy", "adb.exe"))
+	copyFile(t, mock, filepath.Join(root, "scrcpy", "scrcpy.exe"))
+	state := filepath.Join(root, "mockstate")
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "MOCK_STATE_DIR="+state)
+	m := &mockRoot{root: root, stateDir: state, env: env}
+	t.Cleanup(func() {
+		if pid := m.serverPID(); pid > 0 && win.IsProcessAlive(pid) {
+			_ = win.TerminatePID(pid)
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+	return m
+}
+
+func (m *mockRoot) serverPID() uint32 {
+	raw := strings.TrimSpace(m.read("server-pid.txt"))
+	if raw == "" {
+		return 0
+	}
+	var n uint32
+	for _, ch := range raw {
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		n = n*10 + uint32(ch-'0')
+	}
+	return n
+}
+
+func (m *mockRoot) write(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(m.stateDir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *mockRoot) read(name string) string {
+	b, _ := os.ReadFile(filepath.Join(m.stateDir, name))
+	return string(b)
+}
+
+type runResult struct {
+	out  string
+	err  string
+	code int
+}
+
+func (m *mockRoot) run(t *testing.T, stdin string, args ...string) runResult {
+	t.Helper()
+	cmd := exec.Command(filepath.Join(m.root, "PhoneMic.exe"), args...)
+	cmd.Dir = m.root
+	cmd.Env = m.env
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else {
+			t.Fatalf("run PhoneMic: %v", err)
+		}
+	}
+	return runResult{out: outBuf.String(), err: errBuf.String(), code: code}
+}
+
+func (m *mockRoot) waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", desc)
+}
+
+func phoneMicPIDs(root string) []uint32 {
+	exe := filepath.Join(root, "PhoneMic.exe")
+	var pids []uint32
+	procs, err := win.ListProcesses()
+	if err != nil {
+		return nil
+	}
+	for _, p := range procs {
+		if !strings.EqualFold(p.Name, "PhoneMic.exe") {
+			continue
+		}
+		path, err := win.FullPath(p.PID)
+		if err == nil && win.SamePath(path, exe) {
+			pids = append(pids, p.PID)
+		}
+	}
+	return pids
+}
+
+func (m *mockRoot) waitNoPhoneMic(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	m.waitFor(t, timeout, func() bool { return len(phoneMicPIDs(m.root)) == 0 }, "PhoneMic processes to exit")
+}
+
+func TestMainFlowNormalExitMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"手机话筒运行中", "Mock scrcpy started", "已停止。"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	if strings.Contains(res.out, "Could not get initial audio timestamp") {
+		t.Error("harmless scrcpy warning should be filtered")
+	}
+	if strings.Contains(m.read("adb-calls.log"), "disconnect") {
+		t.Errorf("main flow should not call adb disconnect anymore:\n%s", m.read("adb-calls.log"))
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("dedicated adb server should be started and terminated on normal exit, pid=%d", serverPID)
+	}
+	sc := strings.TrimSpace(m.read("scrcpy-calls.log"))
+	if strings.Count(sc, "\n") != 0 {
+		t.Errorf("expected one scrcpy invocation, got:\n%s", sc)
+	}
+	for _, want := range []string{"-s | 192.168.50.2:40000", "--no-video", "--no-window", "--audio-source=mic", "--audio-codec=opus", "--audio-buffer=50", "--require-audio", "--audio-bit-rate=128K", "--no-control"} {
+		if !strings.Contains(sc, want) {
+			t.Errorf("scrcpy args missing %q:\n%s", want, sc)
+		}
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastSerial != "192.168.50.2:40000" || cfg.LastMode != "Wireless" || cfg.LastWirelessAddress != "192.168.50.2:40000" {
+		t.Errorf("unexpected config: %+v", cfg)
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Error("session.lock should be removed after normal exit")
+	}
+	m.waitNoPhoneMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "connect-serial.txt", "adb-mock-123._adb-tls-connect._tcp")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "5")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"与手机的连接已断开（scrcpy 退出码 2）", "设备已重新连接：adb-mock-123._adb-tls-connect._tcp，继续采音。", "已停止。"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 scrcpy runs, got %d:\n%s", len(lines), m.read("scrcpy-calls.log"))
+	}
+	if !strings.Contains(lines[1], "-s | adb-mock-123._adb-tls-connect._tcp") {
+		t.Errorf("second scrcpy run should use reconnected serial:\n%s", lines[1])
+	}
+	adbCalls := m.read("adb-calls.log")
+	if !strings.Contains(adbCalls, "connect | 192.168.50.2:40000") {
+		t.Errorf("saved wireless address should be retried:\n%s", adbCalls)
+	}
+	if strings.Contains(adbCalls, "disconnect") {
+		t.Errorf("reconnect flow should not call adb disconnect:\n%s", adbCalls)
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("dedicated adb server should be terminated on normal exit after reconnect, pid=%d", serverPID)
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastSerial != "adb-mock-123._adb-tls-connect._tcp" || cfg.LastMode != "Wireless" || cfg.LastWirelessAddress != "192.168.50.2:40000" {
+		t.Errorf("unexpected config after reconnect: %+v", cfg)
+	}
+	m.waitNoPhoneMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectRejectsDifferentPhoneMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "connect-serial.txt", "adb-other._adb-tls-connect._tcp")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40000=PHONE-A\nadb-other._adb-tls-connect._tcp=PHONE-B\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "1", "-PauseOnError=false")
+	if res.code != 2 {
+		t.Fatalf("exit=%d want 2\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"身份信息与断开前的手机不一致", "等待 1 秒后设备仍未重新连接。"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	sc := strings.TrimSpace(m.read("scrcpy-calls.log"))
+	if strings.Count(sc, "\n") != 0 {
+		t.Errorf("must not restart scrcpy on a different phone:\n%s", sc)
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
+	}
+	m.waitNoPhoneMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectRechecksSDKMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "connect-serial.txt", "adb-mock-123._adb-tls-connect._tcp")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40000=PHONE-SAME\nadb-mock-123._adb-tls-connect._tcp=PHONE-SAME\n")
+	m.write(t, "sdk-map.txt", "192.168.50.2:40000=34\nadb-mock-123._adb-tls-connect._tcp=29\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "5", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "重连后的设备 Android SDK=29") {
+		t.Errorf("output should report reconnected SDK failure:\n%s", res.out)
+	}
+	sc := strings.TrimSpace(m.read("scrcpy-calls.log"))
+	if strings.Count(sc, "\n") != 0 {
+		t.Errorf("must not restart scrcpy after SDK recheck failure:\n%s", sc)
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
+	}
+	m.waitNoPhoneMic(t, 5*time.Second)
+}
+
+func TestMainFlowSwitchesAndRestoresAudioMock(t *testing.T) {
+	m := setupMockRoot(t)
+	var origCap [3]string
+	for role := 0; role <= 2; role++ {
+		id, err := audio.GetDefaultCaptureID(role)
+		if err != nil {
+			t.Fatalf("get capture role %d: %v", role, err)
+		}
+		origCap[role] = id
+	}
+	origRender, err := audio.GetDefaultRenderID(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := false
+	defer func() {
+		if !restored {
+			for role := 0; role <= 2; role++ {
+				if origCap[role] != "" {
+					_ = audio.SetDefaultCaptureID(origCap[role], role)
+				}
+			}
+			_ = os.Remove(filepath.Join(m.root, "bin", "audio-state.json"))
+		}
+	}()
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"已临时把系统默认录音（麦克风）切到虚拟声卡", "已恢复默认录音（麦克风）设备。", "已停止。"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	restored = true
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "audio-state.json")); !os.IsNotExist(err) {
+		t.Error("audio-state.json should be removed after restore")
+	}
+	for role := 0; role <= 2; role++ {
+		got, _ := audio.GetDefaultCaptureID(role)
+		if got != origCap[role] {
+			t.Errorf("capture[%d]=%q want %q", role, got, origCap[role])
+		}
+	}
+	if got, _ := audio.GetDefaultRenderID(0); got != origRender {
+		t.Errorf("default render changed: %q want %q", got, origRender)
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("dedicated adb server should be terminated on normal exit, pid=%d", serverPID)
+	}
+	m.waitNoPhoneMic(t, 5*time.Second)
+}
+
+func TestRestoreAudioBranchMock(t *testing.T) {
+	m := setupMockRoot(t)
+	binDir := filepath.Join(m.root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(binDir, "session.lock")
+	statePath := filepath.Join(binDir, "audio-state.json")
+	if err := os.WriteFile(lockPath, []byte("999999"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, []byte("{invalid"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := m.run(t, "", "-RestoreAudio", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("invalid backup restore exit=%d want 1\n%s", res.code, res.out)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		t.Error("invalid backup should be kept on restore failure")
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Error("stale session lock should be removed by -RestoreAudio")
+	}
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	res = m.run(t, "", "-RestoreAudio")
+	if res.code != 0 {
+		t.Fatalf("restore without backup exit=%d\n%s", res.code, res.out)
+	}
+	if !strings.Contains(res.out, "没有发现需要恢复的音频设备备份。") {
+		t.Errorf("unexpected output:\n%s", res.out)
+	}
+}
+
+func TestNoDeviceErrorMock(t *testing.T) {
+	m := setupMockRoot(t)
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "1", "-ReconnectSec", "0", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\n%s", res.code, res.out)
+	}
+	if !strings.Contains(res.out, "未发现可用的 ADB 设备（已等待 1 秒）") {
+		t.Errorf("unexpected output:\n%s", res.out)
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Error("session.lock should be released on failure")
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "audio-state.json")); !os.IsNotExist(err) {
+		t.Error("audio-state.json should not exist")
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
+	}
+	m.waitNoPhoneMic(t, 5*time.Second)
+}
+
+func TestPauseOnErrorCliParseDefault(t *testing.T) {
+	m := setupMockRoot(t)
+	res := m.run(t, "\n", "-ScreenOff", "-KeepAwake")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\n%s", res.code, res.out)
+	}
+	if !strings.Contains(res.out, "不能同时使用 -ScreenOff 和 -KeepAwake") || !strings.Contains(res.out, "按 Enter 键关闭窗口……") {
+		t.Errorf("unexpected output:\n%s", res.out)
+	}
+}
+
+func TestPauseOnErrorCliParseDisabled(t *testing.T) {
+	m := setupMockRoot(t)
+	res := m.run(t, "", "-PauseOnError=false", "-ScreenOff", "-KeepAwake")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\n%s", res.code, res.out)
+	}
+	if !strings.Contains(res.out, "不能同时使用 -ScreenOff 和 -KeepAwake") {
+		t.Errorf("unexpected output:\n%s", res.out)
+	}
+	if strings.Contains(res.out, "按 Enter 键关闭窗口……") {
+		t.Errorf("pause prompt must not appear with -PauseOnError=false:\n%s", res.out)
+	}
+}
+
+func TestPairMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "mdns.txt", "adb-mock._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t192.168.50.2:40001")
+	m.write(t, "connect-serial.txt", "adb-mock._adb-tls-connect._tcp")
+
+	res := m.run(t, "192.168.50.2 37000\n123456\n", "-Pair")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "配对流程结束") || !strings.Contains(res.out, "已连接无线设备并保存地址：192.168.50.2:40001") {
+		t.Errorf("unexpected pair output:\n%s", res.out)
+	}
+	if got := strings.TrimSpace(m.read("pair-args.log")); got != "192.168.50.2:37000 123456" {
+		t.Errorf("pair-args=%q", got)
+	}
+	if server := strings.TrimSpace(m.read("server-calls.log")); server != "" {
+		t.Errorf("-Pair must not restart/stop adb server, got:\n%s", server)
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastWirelessAddress != "192.168.50.2:40001" {
+		t.Errorf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestPairSkipsOtherHostMdnsMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "mdns.txt", "adb-other._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t192.168.50.9:40001")
+	res := m.run(t, "192.168.50.2 37000\n123456\n192.168.50.2 40002\n", "-Pair")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"IP 与配对手机不一致", "已连接无线设备并保存地址：192.168.50.2:40002"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("pair output missing %q:\n%s", want, res.out)
+		}
+	}
+	calls := m.read("adb-calls.log")
+	if strings.Contains(calls, "connect | 192.168.50.9:40001") {
+		t.Errorf("-Pair must not auto-connect mDNS candidate from another host:\n%s", calls)
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastWirelessAddress != "192.168.50.2:40002" {
+		t.Errorf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestPairEOFDoesNotHangAndPausesOnErrorDefaultMock(t *testing.T) {
+	m := setupMockRoot(t)
+	res := m.run(t, "", "-Pair")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\n%s", res.code, res.out)
+	}
+	for _, want := range []string{"读取输入已结束（EOF）", "按 Enter 键关闭窗口……"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+}
+
+func TestRestoreAudioBranchPauseOnErrorMock(t *testing.T) {
+	m := setupMockRoot(t)
+	binDir := filepath.Join(m.root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(binDir, "audio-state.json")
+	if err := os.WriteFile(statePath, []byte("{invalid"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := m.run(t, "\n", "-PauseOnError", "-RestoreAudio")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\n%s", res.code, res.out)
+	}
+	if !strings.Contains(res.out, "按 Enter 键关闭窗口……") {
+		t.Errorf("output missing pause prompt:\n%s", res.out)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		t.Error("invalid backup should be kept on restore failure")
+	}
+	if _, err := os.Stat(filepath.Join(binDir, "session.lock")); !os.IsNotExist(err) {
+		t.Error("temporary session.lock should be released after -RestoreAudio")
+	}
+}
+
+func TestAddressRetryWhileWaitingMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "")
+	m.write(t, "connect-fail-count.txt", "1")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "8", "-ReconnectSec", "0", "-Address", "192.168.50.2:40000")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "192.168.50.2:40000") {
+		t.Errorf("output missing reconnected device:\n%s", res.out)
+	}
+	calls := m.read("adb-calls.log")
+	if n := strings.Count(calls, "connect | 192.168.50.2:40000"); n < 2 {
+		t.Errorf("expected -Address connect retry, got %d attempts:\n%s", n, calls)
+	}
+}
+
+func TestSavedWirelessSkipsMdnsConnectMock(t *testing.T) {
+	m := setupMockRoot(t)
+	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(`{"VirtualPair":"Steam","LastWirelessAddress":"192.168.50.2:40000"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.write(t, "devices.txt", "")
+	m.write(t, "mdns.txt", "adb-mock._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t192.168.50.2:40001")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	calls := m.read("adb-calls.log")
+	if strings.Contains(calls, "connect | 192.168.50.2:40001") {
+		t.Errorf("saved wireless connect succeeded, must not probe mDNS candidate and risk duplicate transport:\n%s", calls)
+	}
+	if !strings.Contains(calls, "connect | 192.168.50.2:40000") {
+		t.Errorf("expected saved wireless connect:\n%s", calls)
+	}
+}
+
+func TestStatusMockReadOnly(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "config.json", `{"VirtualPair":"Steam","LastWirelessAddress":"192.168.50.2:40000","LastSerial":"192.168.50.2:40000","LastMode":"Wireless"}`)
+
+	res := m.run(t, "", "-Status")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"手机话筒运行状态", "scrcpy 5.1-mock", "Android Debug Bridge version 1.0.41-mock", "192.168.50.2:40000", "ADB 专用端口：15037", "【配置】VirtualPair='Steam'"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("status output missing %q:\n%s", want, res.out)
+		}
+	}
+	if server := strings.TrimSpace(m.read("server-calls.log")); server != "" {
+		t.Errorf("-Status must not restart adb server, got:\n%s", server)
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Error("-Status should not create session.lock")
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "audio-state.json")); !os.IsNotExist(err) {
+		t.Error("-Status should not create audio-state.json")
+	}
+}
+
+func TestStatusCleansTempAdbServerMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "auto-server.txt", "1\n")
+
+	res := m.run(t, "", "-Status")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"手机话筒运行状态", "192.168.50.2:40000", "已清理本次 -Status 查询临时拉起的专用 ADB server（PID "} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("status output missing %q:\n%s", want, res.out)
+		}
+	}
+	if server := strings.TrimSpace(m.read("server-calls.log")); server != "" {
+		t.Errorf("-Status must not restart adb server, got:\n%s", server)
+	}
+	pid := m.serverPID()
+	if pid == 0 {
+		t.Fatal("mock should have auto-started a temporary adb server to exercise cleanup")
+	}
+	if win.IsProcessAlive(pid) {
+		t.Errorf("temporary adb server spawned by -Status should be terminated, pid=%d", pid)
+	}
+}
+
+func TestStatusCorruptConfigReadOnlyMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "")
+	const corrupt = "not json"
+	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(corrupt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := m.run(t, "", "-Status", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "未备份或修改配置") {
+		t.Errorf("status output should mention read-only corrupt config:\n%s", res.out)
+	}
+	matches, _ := filepath.Glob(filepath.Join(m.root, "config.json.corrupt-*"))
+	if len(matches) != 0 {
+		t.Errorf("-Status must not create corrupt config backups, got %v", matches)
+	}
+	data, _ := os.ReadFile(filepath.Join(m.root, "config.json"))
+	if string(data) != corrupt {
+		t.Errorf("-Status modified config.json: %q", data)
+	}
+}
+
+func TestStatusMissingScrcpyExitCodeMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "")
+	if err := os.Remove(filepath.Join(m.root, "scrcpy", "scrcpy.exe")); err != nil {
+		t.Fatal(err)
+	}
+	res := m.run(t, "", "-Status", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "未找到") || !strings.Contains(res.out, "scrcpy.exe") {
+		t.Errorf("status output should report missing scrcpy:\n%s", res.out)
+	}
+}
+
+func TestOfflineWirelessNoDisconnectMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 offline product:mock model:MockPhone device:mock transport_id:1\n")
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "1", "-ReconnectSec", "0", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "发现 offline 的无线设备，继续等待重连") {
+		t.Errorf("output missing offline notice:\n%s", res.out)
+	}
+	if calls := m.read("adb-calls.log"); strings.Contains(calls, "disconnect") {
+		t.Errorf("offline wireless device must not trigger adb disconnect:\n%s", calls)
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
+	}
+	m.waitNoPhoneMic(t, 5*time.Second)
+}
+
+func TestKillMainJobAndLockMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\n")
+
+	first := exec.Command(filepath.Join(m.root, "PhoneMic.exe"), "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	first.Dir = m.root
+	first.Env = m.env
+	var outBuf, errBuf bytes.Buffer
+	first.Stdout = &outBuf
+	first.Stderr = &errBuf
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if first.ProcessState == nil {
+			_ = first.Process.Kill()
+			_, _ = first.Process.Wait()
+		}
+	}()
+
+	lockPath := filepath.Join(m.root, "bin", "session.lock")
+	scrcpyPidPath := filepath.Join(m.stateDir, "scrcpy-pid.txt")
+	m.waitFor(t, 15*time.Second, func() bool {
+		_, errP := os.Stat(scrcpyPidPath)
+		_, errL := os.Stat(lockPath)
+		return errP == nil && errL == nil && m.serverPID() > 0
+	}, "first PhoneMic session, adb server and scrcpy to start")
+	serverPID := m.serverPID()
+	if serverPID == 0 || !win.IsProcessAlive(serverPID) {
+		t.Fatalf("dedicated adb server should be alive while running, pid=%d", serverPID)
+	}
+
+	// 已去掉看门狗：本次会话只应有主进程一个 PhoneMic.exe
+	if pids := phoneMicPIDs(m.root); len(pids) != 1 {
+		t.Fatalf("expected only one PhoneMic.exe (no watchdog), got %v", pids)
+	}
+
+	// 第二个实例应被会话锁拒绝，且不应触碰 adb server 或状态文件
+	serverCallsBefore := strings.Count(m.read("server-calls.log"), "\n")
+	second := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "1", "-ReconnectSec", "0", "-PauseOnError=false")
+	if second.code != 1 {
+		t.Fatalf("second instance exit=%d, want 1\n%s", second.code, second.out)
+	}
+	if !strings.Contains(second.out, "手机话筒已经在另一个窗口运行") {
+		t.Errorf("second instance output:\n%s", second.out)
+	}
+	if serverCallsAfter := strings.Count(m.read("server-calls.log"), "\n"); serverCallsAfter != serverCallsBefore {
+		t.Errorf("rejected second instance touched adb server: before=%d after=%d", serverCallsBefore, serverCallsAfter)
+	}
+	if !win.IsProcessAlive(uint32(first.Process.Pid)) {
+		t.Fatal("first instance should still be running after second was rejected")
+	}
+
+	scrcpyPidBytes, _ := os.ReadFile(scrcpyPidPath)
+	var scrcpyPID uint32
+	for _, ch := range strings.TrimSpace(string(scrcpyPidBytes)) {
+		scrcpyPID = scrcpyPID*10 + uint32(ch-'0')
+	}
+	if scrcpyPID == 0 || !win.IsProcessAlive(scrcpyPID) {
+		t.Fatalf("mock scrcpy should be alive before kill, pid=%d", scrcpyPID)
+	}
+
+	// 强杀主程序（TerminateProcess，等价直接关闭窗口）：
+	// scrcpy 与 15037 专用 adb server 由各自独立的 Job Object 结束；
+	// 不调用 adb disconnect；失效会话锁留给下次启动清理。
+	if err := first.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = first.Process.Wait()
+
+	m.waitFor(t, 5*time.Second, func() bool {
+		return !win.IsProcessAlive(scrcpyPID) && !win.IsProcessAlive(serverPID)
+	}, "mock scrcpy and adb server to be terminated by Job Objects")
+	m.waitNoPhoneMic(t, 5*time.Second)
+	if calls := m.read("adb-calls.log"); strings.Contains(calls, "disconnect") {
+		t.Errorf("force-killed session should not call adb disconnect:\n%s", calls)
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Errorf("force-killed session should leave stale lock for next run: %v", err)
+	}
+
+	// 下次启动：清理失效锁，重新启动专用 adb server，然后正常连接并退出
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+	next := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if next.code != 0 {
+		t.Fatalf("next start after force kill exit=%d\nstdout:\n%s\nstderr:\n%s", next.code, next.out, next.err)
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Error("stale session.lock should be cleared by next start's normal exit")
+	}
+	if nextPID := m.serverPID(); nextPID == 0 || nextPID == serverPID || win.IsProcessAlive(nextPID) {
+		t.Errorf("next start should restart and then terminate a new adb server, old=%d new=%d", serverPID, nextPID)
+	}
+	m.waitNoPhoneMic(t, 5*time.Second)
+}
