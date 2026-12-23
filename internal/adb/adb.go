@@ -18,15 +18,21 @@ import (
 )
 
 const (
-	ServerPort             = 15037
-	discoveryInterval      = 3 * time.Second
-	addressRetryInterval   = 2 * time.Second
-	reconnectPollInterval  = 700 * time.Millisecond
-	adbConnectTimeout      = 5 * time.Second
-	adbGetpropTimeout      = 3 * time.Second
-	targetProbeInterval    = time.Second
-	otherProbeInterval     = 5 * time.Second
-	maxMdnsConnectAttempts = 4
+	ServerPort                      = 15037
+	discoveryInterval               = 3 * time.Second
+	addressRetryInterval            = 2 * time.Second
+	reconnectPollInterval           = 700 * time.Millisecond
+	reconnectMdnsInterval           = 2 * time.Second
+	reconnectSavedFallbackDelay     = 5 * time.Second
+	reconnectSavedFallbackInterval  = 8 * time.Second
+	reconnectMdnsConnectTimeout     = 2 * time.Second
+	reconnectSavedConnectTimeout    = 2 * time.Second
+	reconnectCandidateVerifyTimeout = 1500 * time.Millisecond
+	reconnectPendingWait            = 2 * time.Second
+	adbConnectTimeout               = 5 * time.Second
+	adbGetpropTimeout               = 3 * time.Second
+	targetProbeInterval             = time.Second
+	maxMdnsConnectAttempts          = 4
 )
 
 type Device struct {
@@ -175,13 +181,20 @@ func TryConnectWireless(adbPath, addr string, cfg *config.Config) bool {
 // 后者可能是锁屏/重启 adbd 后残留的半开旧 transport；不能当作新连接成功，
 // 否则重连循环会跳过 mDNS 发现，新端口永远找不到。
 func connectWirelessOutcome(parent context.Context, adbPath, addr string) (fresh, already bool) {
+	return connectWirelessOutcomeWithTimeout(parent, adbPath, addr, adbConnectTimeout)
+}
+
+func connectWirelessOutcomeWithTimeout(parent context.Context, adbPath, addr string, timeout time.Duration) (fresh, already bool) {
 	if addr == "" || !reIPPort.MatchString(addr) {
 		return false, false
 	}
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parent, adbConnectTimeout)
+	if timeout <= 0 {
+		timeout = adbConnectTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	out, _, err := RunContext(ctx, adbPath, "connect", addr)
 	if err != nil || ctx.Err() != nil {
@@ -426,14 +439,10 @@ func prioritizeMdnsCandidates(candidates []string, refAddr string) []string {
 	return out
 }
 
-type reconnectMatch struct {
-	dev  Device
-	info DeviceInfo
-}
-
 // WaitDeviceReconnect 只等待断开前的同一台手机恢复，不会遍历已保存设备列表。
-// 保存的无线地址按 addressRetryInterval 周期重试，mDNS 每 discoveryInterval 发现一次；
-// 所有候选必须通过带超时的实时 getprop 响应与身份校验后才返回，并同时返回已校验的 DeviceInfo。
+// 无线重连以 mDNS 新端口为主路径，保存的旧地址仅在 mDNS 工作数秒后低频兜底；
+// 不再前置探测 ADB 列表中的旧 transport，所有候选连接后都必须通过带短超时的实时 getprop 健康与身份校验。
+// USB 不参与 mDNS 与地址重试，只等待原序列号重新出现在 ADB 列表并通过 getprop 校验。
 func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInfo DeviceInfo, waitSec int, cfg *config.Config, con *console.Console) (*Device, DeviceInfo) {
 	wantWireless := old.Wireless
 	if ctx == nil {
@@ -442,11 +451,8 @@ func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInf
 	if oldInfo.Serial == "" {
 		oldInfo.Serial = old.Serial
 	}
-	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
-	var lastSavedAttempt time.Time
-	var lastDiscovery time.Time
-	lastProbe := map[string]time.Time{}
-	lastMdnsTry := map[string]time.Time{}
+	started := time.Now()
+	deadline := started.Add(time.Duration(waitSec) * time.Second)
 	notice := ""
 	warnOnce := func(msg string) {
 		if con == nil || notice == msg {
@@ -455,108 +461,156 @@ func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInf
 		notice = msg
 		con.Warn(msg)
 	}
+
+	if !wantWireless {
+		var lastProbe time.Time
+		for {
+			if ctx.Err() != nil {
+				return nil, DeviceInfo{}
+			}
+			now := time.Now()
+			if lastProbe.IsZero() || now.Sub(lastProbe) >= targetProbeInterval {
+				lastProbe = now
+				for _, d := range GetDevices(adbPath) {
+					if d.State != "device" || d.Wireless || d.Serial != old.Serial {
+						continue
+					}
+					info := getDeviceInfoWithTimeout(ctx, adbPath, d, reconnectCandidateVerifyTimeout)
+					if ctx.Err() != nil {
+						return nil, DeviceInfo{}
+					}
+					if info.SDK > 0 {
+						if deviceInfoMatchesIdentity(oldInfo, info) {
+							return &d, info
+						}
+						warnOnce("发现其他在线设备，但其身份信息与断开前的手机不一致；已跳过，不会自动绑定到其他手机。")
+					}
+					break
+				}
+			}
+			if !time.Now().Before(deadline) {
+				return nil, DeviceInfo{}
+			}
+			select {
+			case <-time.After(reconnectPollInterval):
+			case <-ctx.Done():
+				return nil, DeviceInfo{}
+			}
+		}
+	}
+
+	savedAddr := ""
+	if cfg != nil {
+		savedAddr = strings.TrimSpace(cfg.LastWirelessAddress)
+	}
+	refAddr := savedAddr
+	if !IsIPPortSerial(refAddr) {
+		refAddr = old.Serial
+	}
+
+	var lastDiscovery time.Time
+	var lastSavedAttempt time.Time
+	var pendingAddr string
+	var pendingSince time.Time
+	lastMdnsTry := map[string]time.Time{}
+
 	for {
 		if ctx.Err() != nil {
 			return nil, DeviceInfo{}
 		}
-		var ready []Device
-		for _, d := range GetDevices(adbPath) {
-			if d.State == "device" && d.Wireless == wantWireless {
-				ready = append(ready, d)
-			}
-		}
 		now := time.Now()
-		var matched []reconnectMatch
-		otherMismatch := false
-		for _, d := range ready {
-			probeInterval := otherProbeInterval
-			if d.Serial == old.Serial {
-				probeInterval = targetProbeInterval
+
+		// 只验收本轮由 mDNS 或旧地址兜底产生的候选，不主动探测 ADB 列表中的旧 transport。
+		if pendingAddr != "" {
+			var pendingDev *Device
+			for _, d := range GetDevices(adbPath) {
+				if d.State == "device" && d.Wireless && d.Serial == pendingAddr {
+					dev := d
+					pendingDev = &dev
+					break
+				}
 			}
-			if last, ok := lastProbe[d.Serial]; ok && now.Sub(last) < probeInterval {
-				continue
-			}
-			lastProbe[d.Serial] = now
-			info := getDeviceInfoContext(ctx, adbPath, d)
-			if ctx.Err() != nil {
-				return nil, DeviceInfo{}
-			}
-			if info.SDK <= 0 {
-				// 刚断线时 ADB 可能仍列着旧 transport，但 getprop 无响应；继续等待，不能直接接受。
-				continue
-			}
-			if deviceInfoMatchesIdentity(oldInfo, info) {
-				matched = append(matched, reconnectMatch{dev: d, info: info})
-			} else {
-				otherMismatch = true
-			}
-		}
-		if len(matched) == 1 {
-			d := matched[0].dev
-			return &d, matched[0].info
-		}
-		if len(matched) > 1 {
-			warnOnce("发现多台候选设备，暂不自动选择，继续等待原手机重连……")
-		} else if otherMismatch {
-			warnOnce("发现其他在线设备，但其身份信息与断开前的手机不一致；已跳过，不会自动绑定到其他手机。")
-		}
-		connected := false
-		if wantWireless {
-			savedAddr := ""
-			if cfg != nil {
-				savedAddr = strings.TrimSpace(cfg.LastWirelessAddress)
-			}
-			if savedAddr != "" && (lastSavedAttempt.IsZero() || time.Since(lastSavedAttempt) >= addressRetryInterval) {
-				lastSavedAttempt = time.Now()
-				fresh, _ := connectWirelessOutcome(ctx, adbPath, savedAddr)
-				// 若旧 transport 仍在 ADB 列表中，adb connect 会返回 already connected；
-				// 这不算恢复成功，也不能跳过下面的 mDNS 新端口发现。
-				if fresh {
-					if cfg != nil {
-						cfg.LastWirelessAddress = savedAddr
+			if pendingDev != nil {
+				info := getDeviceInfoWithTimeout(ctx, adbPath, *pendingDev, reconnectCandidateVerifyTimeout)
+				if ctx.Err() != nil {
+					return nil, DeviceInfo{}
+				}
+				if info.SDK > 0 {
+					if deviceInfoMatchesIdentity(oldInfo, info) {
+						if cfg != nil {
+							cfg.LastWirelessAddress = pendingAddr
+						}
+						return pendingDev, info
 					}
-					connected = true
+					warnOnce("发现其他在线设备，但其身份信息与断开前的手机不一致；已跳过，不会自动绑定到其他手机。")
 				}
+				// 无法响应 getprop 的候选是残留/半开 transport，立即放弃并继续发现新端口。
+				pendingAddr = ""
+			} else if now.Sub(pendingSince) >= reconnectPendingWait {
+				pendingAddr = ""
 			}
-			if !connected && time.Since(lastDiscovery) >= discoveryInterval {
-				lastDiscovery = time.Now()
-				refAddr := savedAddr
-				if !IsIPPortSerial(refAddr) {
-					refAddr = old.Serial
-				}
+		}
+
+		if pendingAddr == "" {
+			if lastDiscovery.IsZero() || now.Sub(lastDiscovery) >= reconnectMdnsInterval {
+				lastDiscovery = now
 				mdnsCtx, cancel := context.WithTimeout(ctx, adbGetpropTimeout)
 				candidates := prioritizeMdnsCandidates(findMdnsCandidatesContext(mdnsCtx, adbPath), refAddr)
 				cancel()
+				if ctx.Err() != nil {
+					return nil, DeviceInfo{}
+				}
 				attempts := 0
 				for _, cand := range candidates {
 					if attempts >= maxMdnsConnectAttempts {
 						break
 					}
 					if savedAddr != "" && cand == savedAddr {
-						// 保存地址已由上面的周期重试负责，避免同一地址重复 connect。
+						// 保存地址由低频兜底负责，避免同一地址重复 connect。
 						continue
 					}
-					if last, ok := lastMdnsTry[cand]; ok && time.Since(last) < discoveryInterval {
+					if last, ok := lastMdnsTry[cand]; ok && now.Sub(last) < reconnectMdnsInterval {
 						continue
 					}
 					lastMdnsTry[cand] = time.Now()
 					attempts++
-					if tryConnectWirelessContext(ctx, adbPath, cand, cfg) {
-						connected = true
+					fresh, already := connectWirelessOutcomeWithTimeout(ctx, adbPath, cand, reconnectMdnsConnectTimeout)
+					if ctx.Err() != nil {
+						return nil, DeviceInfo{}
+					}
+					if fresh || already {
+						pendingAddr = cand
+						pendingSince = time.Now()
 						break
 					}
 				}
 			}
+
+			// mDNS 没有产出可验收候选时，保存的旧地址才低频兜底。
+			if pendingAddr == "" && savedAddr != "" &&
+				time.Since(started) >= reconnectSavedFallbackDelay &&
+				(lastSavedAttempt.IsZero() || time.Since(lastSavedAttempt) >= reconnectSavedFallbackInterval) {
+				lastSavedAttempt = time.Now()
+				fresh, already := connectWirelessOutcomeWithTimeout(ctx, adbPath, savedAddr, reconnectSavedConnectTimeout)
+				if ctx.Err() != nil {
+					return nil, DeviceInfo{}
+				}
+				if fresh || already {
+					pendingAddr = savedAddr
+					pendingSince = time.Now()
+				}
+			}
 		}
-		if connected {
-			// 下一轮立即刷新设备并做 getprop 健康校验，不额外等待一个轮询周期。
-			continue
-		}
+
 		if !time.Now().Before(deadline) {
 			return nil, DeviceInfo{}
 		}
+		wait := reconnectPollInterval
+		if pendingAddr != "" {
+			wait = 150 * time.Millisecond
+		}
 		select {
-		case <-time.After(reconnectPollInterval):
+		case <-time.After(wait):
 		case <-ctx.Done():
 			return nil, DeviceInfo{}
 		}
@@ -600,10 +654,17 @@ func GetDeviceInfo(adbPath string, d Device) DeviceInfo {
 // getDeviceInfoContext 读取 getprop，并给单次 adb shell 命令设置短超时，
 // 避免半开无线 transport 或刚重启的 adbd 让重连/状态轮询长时间卡住。
 func getDeviceInfoContext(parent context.Context, adbPath string, d Device) DeviceInfo {
+	return getDeviceInfoWithTimeout(parent, adbPath, d, adbGetpropTimeout)
+}
+
+func getDeviceInfoWithTimeout(parent context.Context, adbPath string, d Device, timeout time.Duration) DeviceInfo {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parent, adbGetpropTimeout)
+	if timeout <= 0 {
+		timeout = adbGetpropTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	out, _, err := RunContext(ctx, adbPath, "-s", d.Serial, "shell", "getprop")
 	if err != nil || ctx.Err() != nil {

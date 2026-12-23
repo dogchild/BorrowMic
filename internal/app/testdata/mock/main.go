@@ -33,6 +33,56 @@ func appendLog(name, line string) {
 	}
 }
 
+func writeTimeState(name string) {
+	writeState(name, strconv.FormatInt(time.Now().UnixMilli(), 10))
+}
+
+func readUnixMilli(name string) int64 {
+	raw := strings.TrimSpace(readState(name))
+	if raw == "" {
+		return 0
+	}
+	n, _ := strconv.ParseInt(raw, 10, 64)
+	return n
+}
+
+func maybeReplugUSB() {
+	serial := strings.TrimSpace(readState("usb-replug-serial.txt"))
+	if serial == "" {
+		return
+	}
+	disc := readUnixMilli("disconnect-time.txt")
+	if disc == 0 {
+		return
+	}
+	delay := int64(1000)
+	if raw := strings.TrimSpace(readState("usb-replug-delay-ms.txt")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
+			delay = n
+		}
+	}
+	if time.Now().UnixMilli()-disc >= delay {
+		writeState("usb-replug-serial.txt", "")
+		addDevice(serial)
+	}
+}
+
+func mdnsVisible() bool {
+	raw := strings.TrimSpace(readState("mdns-delay-ms.txt"))
+	if raw == "" {
+		return true
+	}
+	delay, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || delay <= 0 {
+		return true
+	}
+	disc := readUnixMilli("disconnect-time.txt")
+	if disc == 0 {
+		return true
+	}
+	return time.Now().UnixMilli()-disc >= delay
+}
+
 func logCall(name string, args []string) {
 	appendLog(name, strings.Join(args, " | "))
 }
@@ -161,24 +211,34 @@ func runAdb(args []string) {
 	case "version":
 		fmt.Println("Android Debug Bridge version 1.0.41-mock")
 	case "devices":
+		maybeReplugUSB()
 		fmt.Println("List of devices attached")
 		if d := readState("devices.txt"); d != "" {
 			fmt.Println(d)
 		}
 	case "mdns":
 		fmt.Println("List of discovered mdns services")
-		if m := readState("mdns.txt"); m != "" {
-			fmt.Println(m)
+		if mdnsVisible() {
+			if m := readState("mdns.txt"); m != "" {
+				fmt.Println(m)
+			}
 		}
 	case "connect":
 		if len(args) < 2 {
 			os.Exit(1)
 		}
 		addr := args[1]
+		appendLog("connect-times.log", strconv.FormatInt(time.Now().UnixMilli(), 10)+"|"+addr)
 		for _, line := range strings.Split(readState("connect-already.txt"), "\n") {
 			if strings.TrimSpace(line) == addr {
 				fmt.Printf("already connected to %s\n", addr)
 				return
+			}
+		}
+		for _, line := range strings.Split(readState("connect-fail-addrs.txt"), "\n") {
+			if strings.TrimSpace(line) == addr {
+				fmt.Printf("failed to connect to '%s': Connection refused\n", addr)
+				os.Exit(1)
 			}
 		}
 		failCount := 0
@@ -306,12 +366,14 @@ func runScrcpy(args []string) {
 	switch mode {
 	case "exit2":
 		writeState("devices.txt", "")
+		writeTimeState("disconnect-time.txt")
 		fmt.Println("WARN: Device disconnected")
 		os.Exit(2)
 	case "stale-exit2":
 		// 模拟 adbd 刚重启：scrcpy 已退出，但 ADB 列表里旧序列号短暂仍显示为 device，
 		// 且下一次 getprop 读取暂时返回空结果；健康校验应继续等待而不是接受陈旧设备。
 		writeState("getprop-fail-count.txt", "1")
+		writeTimeState("disconnect-time.txt")
 		fmt.Println("WARN: Device disconnected (stale transport)")
 		os.Exit(2)
 	case "stale-stuck-exit2":
@@ -323,6 +385,7 @@ func runScrcpy(args []string) {
 			writeState("getprop-delay-serials.txt", serial+"=2200")
 		}
 		writeState("getprop-fail-count.txt", "0")
+		writeTimeState("disconnect-time.txt")
 		fmt.Println("WARN: Device disconnected (stuck stale transport)")
 		os.Exit(2)
 	case "sleep":
