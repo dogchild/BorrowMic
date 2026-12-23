@@ -22,6 +22,25 @@ const Version = "1.1.0"
 // saveRuntimeFunc 持久化运行时连接信息：Last* 字段与无线设备存档（USB 不入档）。
 type saveRuntimeFunc func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error
 
+// saveConnectedDevice 更新运行时连接字段并立即持久化；无线设备同时写入已保存手机存档。
+// 连接一旦成功就调用，不等待后续 SDK/虚拟声卡检查，避免“连接过却没有保存”。
+func saveConnectedDevice(cfg *config.Config, device *adb.Device, info adb.DeviceInfo, save saveRuntimeFunc) error {
+	if device == nil {
+		return nil
+	}
+	cfg.LastSerial = device.Serial
+	if device.Wireless {
+		cfg.LastMode = "Wireless"
+	} else {
+		cfg.LastMode = "Usb"
+	}
+	// 只把 IP:端口 形式写入 LastWirelessAddress；mDNS 自动连接的序列号（adb-xxx._adb-tls-connect._tcp）不能用于 adb connect
+	if device.Wireless && adb.IsIPPortSerial(device.Serial) {
+		cfg.LastWirelessAddress = device.Serial
+	}
+	return save(cfg, device, info)
+}
+
 // Run 是 BorrowMic 主程序入口：无参数默认走无窗口桌面模式，显式参数保留命令行行为。
 func Run(opts *cli.Options, root string) int {
 	if cli.IsDesktop(opts) {
@@ -238,6 +257,10 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 		connType = "无线"
 	}
 	con.Ok(fmt.Sprintf("设备：%s（Android %s，SDK %d）  %s %s", info.Model, info.Release, info.SDK, connType, device.Serial))
+	// 先落档再做 SDK/虚拟声卡检查：即使后续无法启动采音，这台无线手机也已经保存。
+	if err := saveConnectedDevice(cfg, device, info, save); err != nil {
+		return fail(err.Error())
+	}
 	if info.SDK < 30 || info.SDK == 0 {
 		return fail(fmt.Sprintf("手机 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
 	}
@@ -248,20 +271,6 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 	virtualPair := audio.FindVirtualPair(cfg.VirtualPair)
 	if virtualPair == nil {
 		return fail(audio.VirtualPairMissingMessage)
-	}
-
-	cfg.LastSerial = device.Serial
-	if device.Wireless {
-		cfg.LastMode = "Wireless"
-	} else {
-		cfg.LastMode = "Usb"
-	}
-	// 只把 IP:端口 形式写入 LastWirelessAddress；mDNS 自动连接的序列号（adb-xxx._adb-tls-connect._tcp）不能用于 adb connect
-	if device.Wireless && adb.IsIPPortSerial(device.Serial) {
-		cfg.LastWirelessAddress = device.Serial
-	}
-	if err := save(cfg, device, info); err != nil {
-		return fail(err.Error())
 	}
 
 	con.Ok(fmt.Sprintf("虚拟声卡：%s（输出端 '%s' / 录音端 '%s'）", virtualPair.Label, virtualPair.Render.Name, virtualPair.Capture.Name))
@@ -346,25 +355,16 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 			}
 			if reconnected != nil {
 				reconnectedInfo := adb.GetDeviceInfo(paths.Adb, *reconnected)
+				device = reconnected
+				info = reconnectedInfo
+				if err := saveConnectedDevice(cfg, device, info, save); err != nil {
+					return fail(err.Error())
+				}
 				if reconnectedInfo.SDK < 30 || reconnectedInfo.SDK == 0 {
 					return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", reconnectedInfo.SDK, reconnectedInfo.Release))
 				}
 				if reconnectedInfo.SDK == 30 {
 					con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")
-				}
-				device = reconnected
-				info = reconnectedInfo
-				if device.Wireless {
-					cfg.LastMode = "Wireless"
-				} else {
-					cfg.LastMode = "Usb"
-				}
-				cfg.LastSerial = device.Serial
-				if device.Wireless && adb.IsIPPortSerial(device.Serial) {
-					cfg.LastWirelessAddress = device.Serial
-				}
-				if err := save(cfg, device, reconnectedInfo); err != nil {
-					return fail(err.Error())
 				}
 				con.Ok(fmt.Sprintf("设备已重新连接：%s，继续采音。", device.Serial))
 				clipRunner.start(ctx, device.Serial)

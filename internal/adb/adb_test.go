@@ -228,6 +228,49 @@ func TestPairWirelessValidatesBeforeCallingAdb(t *testing.T) {
 	}
 }
 
+func TestEnsureLegacyWirelessSaved(t *testing.T) {
+	// 旧版只有 LastWirelessAddress/LastSerial，没有 PairedDevices：补一条地址型记录。
+	cfg := &config.Config{LastWirelessAddress: "192.168.8.4:40001", LastSerial: "192.168.8.4:40001", LastMode: "Wireless"}
+	if !EnsureLegacyWirelessSaved(cfg) {
+		t.Fatal("应补写旧版已保存无线手机")
+	}
+	if len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].ID != "192.168.8.4:40001" || cfg.PairedDevices[0].Address != "192.168.8.4:40001" {
+		t.Fatalf("迁移记录异常：%+v", cfg.PairedDevices)
+	}
+	if EnsureLegacyWirelessSaved(cfg) {
+		t.Fatal("重复迁移不应再次追加")
+	}
+
+	// 已有相同地址或硬件序列号的存档：不重复添加。
+	cfg = &config.Config{
+		LastWirelessAddress: "192.168.8.4:40001",
+		PairedDevices:       []config.PairedDevice{{ID: "SN-1", Address: "192.168.8.4:40001"}},
+	}
+	if EnsureLegacyWirelessSaved(cfg) || len(cfg.PairedDevices) != 1 {
+		t.Fatalf("已有地址记录不应重复迁移：%+v", cfg.PairedDevices)
+	}
+	cfg = &config.Config{
+		LastWirelessAddress: "192.168.8.4:40001",
+		LastSerial:          "SN-1",
+		PairedDevices:       []config.PairedDevice{{ID: "SN-1"}},
+	}
+	if EnsureLegacyWirelessSaved(cfg) || len(cfg.PairedDevices) != 1 {
+		t.Fatalf("已有硬件序列号记录不应重复迁移：%+v", cfg.PairedDevices)
+	}
+
+	// LastWirelessAddress 为空但 LastSerial 是 IP:端口（更早配置）：回退迁移。
+	cfg = &config.Config{LastSerial: "192.168.8.4:40002"}
+	if !EnsureLegacyWirelessSaved(cfg) || len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].Address != "192.168.8.4:40002" {
+		t.Fatalf("LastSerial 回退迁移异常：%+v", cfg)
+	}
+
+	// 删除已保存设备后 LastWirelessAddress/LastSerial 被清空，不应重新补写；非 IP:端口 的 mDNS 序列号不迁移。
+	cfg = &config.Config{LastSerial: "adb-mock-123._adb-tls-connect._tcp", LastMode: "Wireless"}
+	if EnsureLegacyWirelessSaved(cfg) || len(cfg.PairedDevices) != 0 {
+		t.Fatalf("mDNS 序列号不应按地址迁移：%+v", cfg.PairedDevices)
+	}
+}
+
 func TestRecordWirelessConnectionUpsertsAndSkipsUSB(t *testing.T) {
 	cfg := &config.Config{
 		LastSerial:          "adb-mock-123._adb-tls-connect._tcp",

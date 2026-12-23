@@ -80,6 +80,17 @@ func runDesktop(opts *cli.Options, root string, forceTray bool) int {
 	con.Title("借麦后台")
 	con.Info(fmt.Sprintf("借麦后台已启动（版本 %s，PID %d）。关闭设置窗口不会退出后台，退出请右键托盘图标选择“退出”。", Version, os.Getpid()))
 	cfg := config.Load(paths.Config, con)
+	// 兼容旧版配置：先补写 LastWirelessAddress/LastSerial 对应的已保存无线手机，再启动后台和设置页。
+	if adb.EnsureLegacyWirelessSaved(cfg) {
+		if err := config.Update(paths.Config, func(latest *config.Config) error {
+			adb.EnsureLegacyWirelessSaved(latest)
+			return nil
+		}); err != nil {
+			con.Warn("补写旧版已保存无线手机失败：" + err.Error())
+		} else {
+			cfg = config.Load(paths.Config, con)
+		}
+	}
 	saveRuntime := func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error {
 		return config.Update(paths.Config, func(latest *config.Config) error {
 			latest.LastSerial = c.LastSerial

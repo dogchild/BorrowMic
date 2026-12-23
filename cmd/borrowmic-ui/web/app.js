@@ -49,7 +49,7 @@ const ACTIVE_STATES = ["pairing", "discovering", "connecting"];
 const PHONE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>';
 const MAX_LOG_LINES = 800;
-const CONNECT_POLL_MS = 5000;
+const CONNECT_POLL_MS = 1500;
 const LOG_POLL_MS = 1500;
 
 let state = null;
@@ -70,6 +70,7 @@ let logsInstance = "";
 let logsBackendAlive = false;
 let connectTimer = 0;
 let stateRefreshing = false;
+let stateRefreshed = false;
 let stateRefreshQueued = false;
 let stateRefreshQueuedSilent = true;
 let lastDevicesKey = "";
@@ -117,6 +118,7 @@ async function refreshState(silent = false) {
   try {
     const st = await UIService.GetState();
     state = st;
+    stateRefreshed = true;
     pairStatus = normalizePair(st.pair);
     if (isActive(pairStatus.state) || pairStatus.state === "need_connect") {
       pairPanelOpen = true;
@@ -175,11 +177,24 @@ function switchTab(tab) {
   }
 }
 
-// 连接页仅在可见且处于前台时每 5 秒静默刷新一次；切走、最小化或窗口隐藏即停止，重新可见/聚焦时立即补刷一次。
+// 连接页仅在可见且窗口真正处于前台（拥有焦点）时每 1.5 秒静默刷新一次；切走、失焦、最小化或隐藏即停止，重新可见/聚焦时立即补刷一次。
+function isConnectForeground() {
+  return activeTab === "connect" && !document.hidden && document.hasFocus();
+}
+
 function startConnectPoll() {
+  if (!isConnectForeground()) {
+    stopConnectPoll();
+    return;
+  }
   if (!connectTimer) {
     connectTimer = setInterval(() => {
-      if (activeTab === "connect" && !document.hidden && !stateRefreshing) refreshState(true);
+      // 每次触发都复核前台状态，即使漏掉 blur/visibility 事件，失焦后最多再等一个周期也会停掉。
+      if (!isConnectForeground()) {
+        stopConnectPoll();
+        return;
+      }
+      if (!stateRefreshing) refreshState(true);
     }, CONNECT_POLL_MS);
   }
 }
@@ -613,13 +628,46 @@ els.logsClear.addEventListener("click", () => {
   els.logsSubtitle.textContent = "已清空当前显示；新日志会继续追加。";
 });
 
+async function loadInitialState() {
+  // 首屏只读本地存档：已保存无线手机立即显示（默认离线），不等待 ADB / getprop。
+  try {
+    const saved = await UIService.GetSavedState();
+    if (saved && !stateRefreshed) {
+      state = saved;
+      pairStatus = normalizePair(saved.pair);
+      if (isActive(pairStatus.state) || pairStatus.state === "need_connect") {
+        pairPanelOpen = true;
+        connectMode = pairStatus.state === "need_connect" || connectMode;
+      }
+      setBackendBadge(!!saved.backendAlive);
+      render();
+    }
+  } catch (e) {
+    // 首屏快速读取失败时交由后面的完整刷新处理并提示。
+  }
+  await refreshState();
+}
+
 window.addEventListener("focus", () => {
-  if (activeTab === "connect" && !document.hidden) refreshState(true);
+  if (activeTab === "connect") {
+    if (!document.hidden) refreshState(true);
+    startConnectPoll();
+  }
+});
+window.addEventListener("blur", () => {
+  stopConnectPoll();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
-  if (activeTab === "connect") refreshState(true);
+  if (document.hidden) {
+    stopConnectPoll();
+    return;
+  }
+  if (activeTab === "connect") {
+    startConnectPoll();
+    refreshState(true);
+  }
   if (activeTab === "logs") pollLogs();
 });
+window.addEventListener("pagehide", stopConnectPoll);
 switchTab("connect");
-refreshState();
+loadInitialState();

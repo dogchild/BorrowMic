@@ -128,12 +128,55 @@ func (s *Service) SetEmitter(fn func(PairStatus)) {
 
 func (s *Service) Hint() *adb.LanHint { return s.hint }
 
+// GetSavedState 只读取本地配置、已保存无线手机与配对状态，不查询在线设备或执行 getprop；
+// 用于设置页打开瞬间先显示本地存档，之后再异步刷新在线状态。
+func (s *Service) GetSavedState() (*State, error) {
+	cfg := s.loadConfigForDisplay()
+	st := s.baseState(cfg)
+	st.Devices = buildDeviceList(cfg, nil, false)
+	s.fillPair(st)
+	return st, nil
+}
+
 // GetState 汇总当前配置、已保存无线手机、当前在线设备和配对任务状态。
 func (s *Service) GetState() (*State, error) {
+	cfg := s.loadConfigForDisplay()
+	st := s.baseState(cfg)
+	// 只有常驻后台正在运行时才查询在线设备：复用后台管理的 15037 ADB server，
+	// 也避免后台被强杀后设置页轮询又自行拉起无人清理的 ADB server。
+	// getprop 结果按序列号缓存：在线期间型号/版本不会变，轮询不再反复启动 adb shell。
+	var online []onlineDevice
+	if st.AdbReady && st.BackendAlive {
+		s.stateMu.Lock()
+		online = s.queryOnlineLocked()
+		s.stateMu.Unlock()
+	}
+	st.Devices = buildDeviceList(cfg, online, true)
+	s.fillPair(st)
+	return st, nil
+}
+
+// loadConfigForDisplay 读取配置，并在发现旧版只写了 LastWirelessAddress/LastSerial 的无线记录时补写存档。
+func (s *Service) loadConfigForDisplay() *config.Config {
 	cfg, _ := config.LoadReadOnly(s.opts.ConfigPath, nil)
 	if cfg == nil {
 		cfg = config.Default()
 	}
+	if !adb.EnsureLegacyWirelessSaved(cfg) {
+		return cfg
+	}
+	if err := config.Update(s.opts.ConfigPath, func(latest *config.Config) error {
+		adb.EnsureLegacyWirelessSaved(latest)
+		return nil
+	}); err == nil {
+		if loaded, _ := config.LoadReadOnly(s.opts.ConfigPath, nil); loaded != nil {
+			cfg = loaded
+		}
+	}
+	return cfg
+}
+
+func (s *Service) baseState(cfg *config.Config) *State {
 	st := &State{
 		Version:       s.opts.Version,
 		MicEnabled:    cfg.MicEnabled,
@@ -148,15 +191,21 @@ func (s *Service) GetState() (*State, error) {
 		st.LanPrefix = h.Prefix
 		st.LanAlias = h.Alias
 	}
-	// 只有常驻后台正在运行时才查询在线设备：复用后台管理的 15037 ADB server，
-	// 也避免后台被强杀后设置页轮询又自行拉起无人清理的 ADB server。
-	// getprop 结果按序列号缓存：在线期间型号/版本不会变，轮询不再反复启动 adb shell。
-	var online []onlineDevice
-	if st.AdbReady && st.BackendAlive {
-		s.stateMu.Lock()
-		online = s.queryOnlineLocked()
-		s.stateMu.Unlock()
+	return st
+}
+
+func (s *Service) fillPair(st *State) {
+	s.pairMu.Lock()
+	st.Pair = clonePairStatus(s.pairStatus)
+	s.pairMu.Unlock()
+	if st.Pair.State == "" {
+		st.Pair.State = "idle"
 	}
+}
+
+// buildDeviceList 组装已保存无线设备（始终来自本地存档，默认离线）以及可选的在线 USB 设备。
+func buildDeviceList(cfg *config.Config, online []onlineDevice, includeUSB bool) []SavedDevice {
+	devices := []SavedDevice{}
 	matched := make([]bool, len(online))
 	for _, d := range cfg.PairedDevices {
 		name := strings.TrimSpace(d.Name)
@@ -199,7 +248,10 @@ func (s *Service) GetState() (*State, error) {
 			}
 			break
 		}
-		st.Devices = append(st.Devices, item)
+		devices = append(devices, item)
+	}
+	if !includeUSB {
+		return devices
 	}
 	// 在线无线设备必须已经在存档中（后台连接成功时自动归档）；这里不再把“在线但未保存”的无线设备混进列表。
 	// USB 只实时展示当前插着的设备，不写入存档，拔出后自然消失。
@@ -216,7 +268,7 @@ func (s *Service) GetState() (*State, error) {
 		if name == "" {
 			name = od.dev.Serial
 		}
-		st.Devices = append(st.Devices, SavedDevice{
+		devices = append(devices, SavedDevice{
 			ID:         id,
 			Name:       name,
 			Model:      info.Model,
@@ -229,13 +281,7 @@ func (s *Service) GetState() (*State, error) {
 			Online:     true,
 		})
 	}
-	s.pairMu.Lock()
-	st.Pair = clonePairStatus(s.pairStatus)
-	s.pairMu.Unlock()
-	if st.Pair.State == "" {
-		st.Pair.State = "idle"
-	}
-	return st, nil
+	return devices
 }
 
 type onlineDevice struct {

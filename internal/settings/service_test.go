@@ -49,6 +49,71 @@ func TestGetStateDefaultsWithoutAdb(t *testing.T) {
 	}
 }
 
+func TestGetSavedStateReturnsLocalArchiveWithoutAdbAndMigratesLegacy(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	adbPath := filepath.Join(dir, "scrcpy", "adb.exe")
+	if err := os.MkdirAll(filepath.Dir(adbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adbPath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy := config.Default()
+	legacy.LastWirelessAddress = "192.168.8.4:40001"
+	legacy.LastSerial = "192.168.8.4:40001"
+	legacy.LastMode = "Wireless"
+	if err := config.Save(cfgPath, legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(Options{
+		Root:       dir,
+		AdbPath:    adbPath,
+		ConfigPath: cfgPath,
+		LockPath:   filepath.Join(dir, "bin", "session.lock"),
+		Version:    "test",
+	})
+	t.Cleanup(svc.Shutdown)
+	deviceCalls := 0
+	svc.getDevices = func(string) []adb.Device {
+		deviceCalls++
+		return []adb.Device{{Serial: "192.168.8.4:40001", State: "device", Wireless: true}}
+	}
+	svc.getDeviceInfo = func(_ string, d adb.Device) adb.DeviceInfo {
+		deviceCalls++
+		return adb.DeviceInfo{SerialNo: "SN-X", Model: "OnlinePhone", SDK: 35, Wireless: true}
+	}
+
+	st, err := svc.GetSavedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deviceCalls != 0 {
+		t.Fatalf("GetSavedState 不应查询在线设备，调用次数=%d", deviceCalls)
+	}
+	if len(st.Devices) != 1 {
+		t.Fatalf("旧版无线记录应即时显示：%+v", st.Devices)
+	}
+	d := st.Devices[0]
+	if d.Connection != "wireless" || d.Online || !d.Deletable || !d.Default ||
+		d.ID != "192.168.8.4:40001" || d.Address != "192.168.8.4:40001" || d.Name != "192.168.8.4:40001" {
+		t.Fatalf("旧版迁移后的首屏设备异常：%+v", d)
+	}
+	saved := config.Load(cfgPath, nil)
+	if len(saved.PairedDevices) != 1 || saved.PairedDevices[0].ID != "192.168.8.4:40001" || saved.PairedDevices[0].Address != "192.168.8.4:40001" {
+		t.Fatalf("旧版记录应写回 PairedDevices 存档：%+v", saved.PairedDevices)
+	}
+
+	// 再次调用不应重复追加。
+	if _, err := svc.GetSavedState(); err != nil {
+		t.Fatal(err)
+	}
+	if saved = config.Load(cfgPath, nil); len(saved.PairedDevices) != 1 {
+		t.Fatalf("重复调用不应重复迁移：%+v", saved.PairedDevices)
+	}
+}
+
 func TestSetFeaturesPreservesUnrelatedFields(t *testing.T) {
 	svc, cfgPath := newTestService(t)
 	want := &config.Config{

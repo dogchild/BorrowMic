@@ -51,6 +51,15 @@ export function GetLogs(since) {
 /**
  * @returns {$CancellablePromise<settings$0.State | null>}
  */
+export function GetSavedState() {
+    return $Call.ByID(412144521).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType3($result);
+    }));
+}
+
+/**
+ * @returns {$CancellablePromise<settings$0.State | null>}
+ */
 export function GetState() {
     return $Call.ByID(2002804902).then(/** @type {($result: any) => any} */(($result) => {
         return $$createType3($result);

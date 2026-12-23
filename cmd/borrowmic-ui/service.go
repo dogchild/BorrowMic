@@ -7,6 +7,10 @@ type UIService struct {
 	svc *settings.Service
 }
 
+func (u *UIService) GetSavedState() (*settings.State, error) {
+	return u.svc.GetSavedState()
+}
+
 func (u *UIService) GetState() (*settings.State, error) {
 	return u.svc.GetState()
 }

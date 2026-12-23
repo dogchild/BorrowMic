@@ -221,21 +221,11 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 			connType = "无线"
 		}
 		con.Ok(fmt.Sprintf("设备：%s（Android %s，SDK %d）  %s %s", info.Model, info.Release, info.SDK, connType, device.Serial))
+		if err := saveConnectedDevice(cfg, device, info, save); err != nil {
+			return fail(err.Error())
+		}
 		if info.SDK < 30 || info.SDK == 0 {
 			return fail(fmt.Sprintf("手机 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
-		}
-
-		cfg.LastSerial = device.Serial
-		if device.Wireless {
-			cfg.LastMode = "Wireless"
-		} else {
-			cfg.LastMode = "Usb"
-		}
-		if device.Wireless && adb.IsIPPortSerial(device.Serial) {
-			cfg.LastWirelessAddress = device.Serial
-		}
-		if err := save(cfg, device, info); err != nil {
-			return fail(err.Error())
 		}
 
 		clipStopHint := "按 Ctrl+C 停止。"
@@ -294,22 +284,13 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 			return 1
 		}
 		reconnectedInfo := adb.GetDeviceInfo(paths.Adb, *reconnected)
-		if reconnectedInfo.SDK < 30 || reconnectedInfo.SDK == 0 {
-			return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", reconnectedInfo.SDK, reconnectedInfo.Release))
-		}
 		device = reconnected
 		info = reconnectedInfo
-		cfg.LastSerial = device.Serial
-		if device.Wireless {
-			cfg.LastMode = "Wireless"
-		} else {
-			cfg.LastMode = "Usb"
-		}
-		if device.Wireless && adb.IsIPPortSerial(device.Serial) {
-			cfg.LastWirelessAddress = device.Serial
-		}
-		if err := save(cfg, device, reconnectedInfo); err != nil {
+		if err := saveConnectedDevice(cfg, device, info, save); err != nil {
 			con.Warn("保存重连后的设备信息失败：" + err.Error())
+		}
+		if reconnectedInfo.SDK < 30 || reconnectedInfo.SDK == 0 {
+			return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", reconnectedInfo.SDK, reconnectedInfo.Release))
 		}
 		con.Ok(fmt.Sprintf("设备已重新连接：%s，继续剪贴板同步。", device.Serial))
 	}

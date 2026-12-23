@@ -446,6 +446,39 @@ func resolveConnectedInfo(adbPath, addr string) DeviceInfo {
 	return info
 }
 
+// EnsureLegacyWirelessSaved 兼容旧版配置：旧版只记录 LastWirelessAddress/LastSerial，没有 PairedDevices。
+// 若存在 IP:端口 形式的无线地址且已保存列表中还没有对应设备，则补一条以地址为标识的记录；返回是否修改了配置。
+func EnsureLegacyWirelessSaved(c *config.Config) bool {
+	if c == nil {
+		return false
+	}
+	addr := strings.TrimSpace(c.LastWirelessAddress)
+	if !IsIPPortSerial(addr) {
+		addr = ""
+		if last := strings.TrimSpace(c.LastSerial); IsIPPortSerial(last) {
+			addr = last
+		}
+	}
+	if addr == "" {
+		return false
+	}
+	lastSerial := strings.TrimSpace(c.LastSerial)
+	for _, d := range c.PairedDevices {
+		id := strings.TrimSpace(d.ID)
+		if strings.TrimSpace(d.Address) == addr || id == addr {
+			return false
+		}
+		if lastSerial != "" && lastSerial != addr && id == lastSerial {
+			return false
+		}
+	}
+	c.PairedDevices = append(c.PairedDevices, config.PairedDevice{
+		ID:      addr,
+		Address: addr,
+	})
+	return true
+}
+
 // SavePairedResult 把一次成功的无线配对/连接写入配置的已保存手机列表，并更新最近连接的无线地址。
 func SavePairedResult(c *config.Config, res *PairResult) {
 	if c == nil || res == nil {

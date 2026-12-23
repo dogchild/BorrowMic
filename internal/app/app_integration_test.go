@@ -254,6 +254,26 @@ func TestMainFlowNormalExitMock(t *testing.T) {
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
+func TestMainFlowSavesWirelessBeforeSdkRejectedMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "sdk.txt", "29\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "Android SDK=29") {
+		t.Errorf("output should report SDK rejection:\n%s", res.out)
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].ID != "MOCK-SERIAL-001" ||
+		cfg.PairedDevices[0].Address != "192.168.50.2:40000" || cfg.PairedDevices[0].Model != "MockPhone 2206123SC" {
+		t.Errorf("即使后续 SDK 检查失败，已连接的无线手机也应先保存：%+v", cfg.PairedDevices)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
 func TestMainFlowUsbDoesNotArchiveMock(t *testing.T) {
 	m := setupMockRoot(t)
 	m.write(t, "devices.txt", "USB-SERIAL-001 device product:mock model:MockPhone device:mock transport_id:1\n")
