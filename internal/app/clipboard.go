@@ -86,7 +86,8 @@ func clipboardToPhoneReady(adbPath, serial string) bool {
 	return clipboardScreenReady(out)
 }
 
-// clipboardRunner 管理随主采音会话生命周期运行的剪贴板同步。
+// clipboardRunner 管理传统命令行主流程（非桌面管理器）随采音会话运行的剪贴板同步。
+// 桌面后台已改用通用功能控制器，不再使用本类型。
 type clipboardRunner struct {
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -162,77 +163,8 @@ func (r *clipboardRunner) stop() {
 	r.wg.Wait()
 }
 
-// clipboardControl 管理采音会话内可热开启/关闭的剪贴板 runner，不中断 scrcpy 采音。
-type clipboardControl struct {
-	mu      sync.Mutex
-	runner  *clipboardRunner
-	desired bool
-	active  bool
-	parent  context.Context
-	serial  string
-}
-
-func newClipboardControl(con *console.Console, paths Paths, enabled bool) *clipboardControl {
-	return &clipboardControl{
-		runner:  &clipboardRunner{con: con, paths: paths, enabled: true},
-		desired: enabled,
-	}
-}
-
-func (c *clipboardControl) isDesired() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.desired
-}
-
-func (c *clipboardControl) setDesired(enabled bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.desired = enabled
-	if c.active && c.parent != nil && c.serial != "" {
-		if enabled {
-			c.runner.start(c.parent, c.serial)
-		} else {
-			c.runner.stop()
-		}
-	} else if !enabled {
-		c.runner.stop()
-	}
-}
-
-func (c *clipboardControl) attach(parent context.Context, serial string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.parent = parent
-	c.serial = serial
-	c.active = parent != nil && serial != ""
-	if c.active && c.desired {
-		c.runner.start(parent, serial)
-	} else {
-		c.runner.stop()
-	}
-}
-
-func (c *clipboardControl) detach() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.active = false
-	c.parent = nil
-	c.serial = ""
-	c.runner.stop()
-}
-
-func (c *clipboardControl) stop() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.desired = false
-	c.active = false
-	c.parent = nil
-	c.serial = ""
-	c.runner.stop()
-}
-
 // runClipboardOnly 对应 -Clipboard：不采集麦克风，仅常驻运行剪贴板双向同步。
+// 这是独立的命令行入口，不参与桌面功能热加载与会话编排。
 func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save saveRuntimeFunc, con *console.Console) int {
 	fail := func(msg string) int {
 		con.Bad(msg)

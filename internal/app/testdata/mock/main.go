@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -310,6 +311,61 @@ func runAdb(args []string) {
 			time.Sleep(time.Hour)
 		}
 	default:
+		if len(args) >= 4 && args[0] == "-s" && args[2] == "push" && readState("clipboard-live.txt") == "1" {
+			writeState("clipboard-last-push.txt", args[1]+"|"+strings.Join(args[3:], " "))
+			return
+		}
+		if len(args) >= 4 && args[0] == "-s" && args[2] == "reverse" && readState("clipboard-live.txt") == "1" {
+			if args[3] == "--remove" {
+				if raw := strings.TrimSpace(readState("clipboard-cleanup-delay-ms.txt")); raw != "" {
+					if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+						time.Sleep(time.Duration(ms) * time.Millisecond)
+					}
+				}
+				appendLog("clipboard-calls.log", strings.Join(args, " | "))
+				return
+			}
+			socket := strings.TrimPrefix(args[3], "localabstract:scrcpy_")
+			port := strings.TrimPrefix(args[4], "tcp:")
+			writeState("clipboard-port-"+socket+".txt", port)
+			appendLog("clipboard-calls.log", strings.Join(args, " | "))
+			return
+		}
+		if len(args) >= 4 && args[0] == "-s" && args[2] == "shell" && strings.HasPrefix(args[3], "CLASSPATH=") && readState("clipboard-live.txt") == "1" {
+			scid := ""
+			for _, a := range args[3:] {
+				if strings.HasPrefix(a, "scid=") {
+					scid = strings.TrimPrefix(a, "scid=")
+					break
+				}
+			}
+			port := strings.TrimSpace(readState("clipboard-port-" + scid + ".txt"))
+			if port == "" {
+				fmt.Println("mock clipboard: missing reverse port")
+				os.Exit(1)
+			}
+			conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 2*time.Second)
+			if err != nil {
+				fmt.Println("mock clipboard: connect failed:", err)
+				os.Exit(1)
+			}
+			defer conn.Close()
+			writeState("clipboard-pid.txt", strconv.Itoa(os.Getpid()))
+			appendLog("clipboard-calls.log", "launched "+scid)
+			for i := 0; i < 600; i++ {
+				if readState("clipboard-exit.txt") != "" {
+					writeState("clipboard-exit.txt", "")
+					_ = conn.Close()
+					os.Exit(2)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			return
+		}
+		if len(args) >= 4 && args[0] == "-s" && args[2] == "shell" && args[3] == "rm" && readState("clipboard-live.txt") == "1" {
+			appendLog("clipboard-calls.log", strings.Join(args, " | "))
+			return
+		}
 		if len(args) >= 4 && args[0] == "-s" && args[2] == "shell" && args[3] == "getprop" {
 			serial := args[1]
 			for _, line := range strings.Split(readState("getprop-delay-serials.txt"), "\n") {
@@ -390,7 +446,16 @@ func runScrcpy(args []string) {
 		os.Exit(2)
 	case "sleep":
 		writeState("scrcpy-pid.txt", strconv.Itoa(os.Getpid()))
-		time.Sleep(60 * time.Second)
+		for i := 0; i < 600; i++ {
+			if readState("scrcpy-trigger-exit2.txt") != "" {
+				writeState("scrcpy-trigger-exit2.txt", "")
+				writeState("devices.txt", "")
+				writeTimeState("disconnect-time.txt")
+				fmt.Println("WARN: Device disconnected")
+				os.Exit(2)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	default:
 		time.Sleep(100 * time.Millisecond)
 		os.Exit(0)
