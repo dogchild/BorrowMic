@@ -69,7 +69,11 @@ func addDevice(serial string) {
 		}
 	}
 	line := serial + " device product:mock model:MockPhone device:mock transport_id:9\n"
-	writeState("devices.txt", devices+line)
+	prefix := ""
+	if strings.TrimSpace(devices) != "" {
+		prefix = "\n"
+	}
+	writeState("devices.txt", devices+prefix+line)
 }
 
 func stopFakeServer() {
@@ -223,6 +227,13 @@ func runAdb(args []string) {
 		}
 	default:
 		if len(args) >= 4 && args[0] == "-s" && args[2] == "shell" && args[3] == "getprop" {
+			if raw := strings.TrimSpace(readState("getprop-fail-count.txt")); raw != "" {
+				if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+					writeState("getprop-fail-count.txt", strconv.Itoa(n-1))
+					fmt.Println("error: device still restarting")
+					return
+				}
+			}
 			serial := args[1]
 			fmt.Printf("[ro.build.version.sdk]: [%s]\n", mockSDK(serial))
 			fmt.Println("[ro.build.version.release]: [14]")
@@ -258,6 +269,12 @@ func runScrcpy(args []string) {
 	case "exit2":
 		writeState("devices.txt", "")
 		fmt.Println("WARN: Device disconnected")
+		os.Exit(2)
+	case "stale-exit2":
+		// 模拟 adbd 刚重启：scrcpy 已退出，但 ADB 列表里旧序列号短暂仍显示为 device，
+		// 且下一次 getprop 读取暂时返回空结果；健康校验应继续等待而不是接受陈旧设备。
+		writeState("getprop-fail-count.txt", "1")
+		fmt.Println("WARN: Device disconnected (stale transport)")
 		os.Exit(2)
 	case "sleep":
 		writeState("scrcpy-pid.txt", strconv.Itoa(os.Getpid()))

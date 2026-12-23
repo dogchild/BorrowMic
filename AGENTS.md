@@ -91,7 +91,7 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 - **按应用路由**：AudioPolicyConfig 接口 IID 随 Windows 版本变化（Windows 10 与 Windows 11 不同），Set/Get 的 vtable 索引是 25/26；目标进程尚无音频会话时返回 `E_INVALIDARG`，需轮询，且每个新 scrcpy PID 都要重新设置，持久化偏好不会自动生效。细节以 `internal/audio/router.go` 为准。
 - **`-Probe` 的 ffmpeg 参数**：dshow 输入必须写成 `-i audio=<设备名>`，不要在值里再包一层英文双引号。
 - **子进程输出**：使用无固定行长度上限的 `lineWriter`，并设置 `cmd.WaitDelay=1s`，避免孙进程占用管道时拖住退出或重连；退出码从 `cmd.ProcessState` 读取。
-- **重连校验**：锁屏/解锁时部分厂商会重启 adbd，无线端口和序列号形式可能变化；重连必须使用 `getprop` 的 `ro.serialno`（缺失回退 `ro.boot.serialno`，再不行才比较型号）确认是同一台手机，要求唯一候选并复检 SDK ≥30。
+- **重连校验**：锁屏/解锁时部分厂商会重启 adbd，无线端口和序列号形式可能变化；重连必须使用 `getprop` 的 `ro.serialno`（缺失回退 `ro.boot.serialno`，再不行才比较型号）确认是同一台手机，要求唯一候选并复检 SDK ≥30。`WaitDeviceReconnect` 只锁定断开前的当前设备，绝不遍历 `PairedDevices`；保存地址按 `addressRetryInterval` 周期重试，mDNS 每 3 秒发现（同网段优先、每轮最多 4 个候选）；所有候选（含旧序列号）必须通过带超时的实时 `getprop`（`SDK>0` 且身份匹配）才返回，并同时返回已校验的 `DeviceInfo` 供调用方落档与 SDK 检查，调用方不再二次查询；非目标在线候选的 `getprop` 探测按 `otherProbeInterval` 节流。
 - **剪贴板锁屏限制**：Android 10+ 只有拥有前台焦点的应用或默认输入法能读剪贴板，锁屏/息屏时 shell 身份的 scrcpy-server 无法读取；电脑 → 手机即使发送成功也可能在锁屏下无法粘贴。因此功能限定为亮屏解锁可用，并通过 `dumpsys power`/`dumpsys window` 的状态字段抑制锁屏时的误报日志。
 - **剪贴板协议与清理**：`internal/clipbridge` 按 scrcpy v5.1 控制协议编解码 `SET_CLIPBOARD`/`TYPE_CLIPBOARD`/`GET_CLIPBOARD`，文本上限约 256 KB 并按 UTF-8 边界截断；`GET_CLIPBOARD` 仅用于 `clipboard_autosync=false` 的 live 测试辅助实例；退出/重连时清理临时 reverse 与设备 jar，不能影响主采音实例。
 - **测试后清理**：真实音频、`-Probe`、强关测试后必须恢复测试前原默认音频，并确认无残留 `scrcpy.exe`、`BorrowMic.exe`、`BorrowMicUI.exe`、15037 `adb.exe fork-server`、`bin\audio-state.json`、`bin\session.lock`、`bin\ui-bridge.json`；真机剪贴板 live 测试结束后还需确认无残留剪贴板实例、临时 `adb reverse` 和 `borrowmic-clip*.jar`；可能残留失效的 `bin\adb-server.json` 属正常。

@@ -335,6 +335,76 @@ func TestMainFlowReconnectMock(t *testing.T) {
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
+func TestMainFlowReconnectRetriesSavedAddressMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "connect-fail-count.txt", "1")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "8")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "设备已重新连接：192.168.50.2:40000，继续采音。") {
+		t.Errorf("saved wireless address should be retried until reconnect succeeds:\n%s", res.out)
+	}
+	calls := m.read("adb-calls.log")
+	if n := strings.Count(calls, "connect | 192.168.50.2:40000"); n < 2 {
+		t.Errorf("expected periodic saved address retry after first failure, got %d attempts:\n%s", n, calls)
+	}
+	if strings.Contains(res.out, "SDK=0") {
+		t.Errorf("reconnect should not fail with SDK=0:\n%s", res.out)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectWaitsForStaleGetpropMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "stale-exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "5")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{"与手机的连接已断开（scrcpy 退出码 2）", "设备已重新连接：192.168.50.2:40000，继续采音。"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	if strings.Contains(res.out, "SDK=0") {
+		t.Errorf("stale transport with transient empty getprop must not be accepted:\n%s", res.out)
+	}
+	sc := strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n")
+	if len(sc) != 2 {
+		t.Fatalf("expected 2 scrcpy runs after stale getprop recovers, got %d:\n%s", len(sc), m.read("scrcpy-calls.log"))
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectSkipsStaleOldAndPicksHealthyNewMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "connect-serial.txt", "adb-mock-123._adb-tls-connect._tcp")
+	m.write(t, "scrcpy-modes.txt", "stale-exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "5")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "设备已重新连接：adb-mock-123._adb-tls-connect._tcp，继续采音。") {
+		t.Errorf("should skip unresponsive stale old serial and pick healthy new candidate:\n%s\nadb calls:\n%s", res.out, m.read("adb-calls.log"))
+	}
+	if strings.Contains(res.out, "SDK=0") {
+		t.Errorf("stale old serial must not cause SDK=0 failure:\n%s", res.out)
+	}
+	lines := strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "-s | adb-mock-123._adb-tls-connect._tcp") {
+		t.Errorf("second scrcpy run should use healthy new serial:\n%s", m.read("scrcpy-calls.log"))
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
 func TestMainFlowReconnectRejectsDifferentPhoneMock(t *testing.T) {
 	m := setupMockRoot(t)
 	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")

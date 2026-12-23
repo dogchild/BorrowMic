@@ -90,6 +90,40 @@ error: something
 	}
 }
 
+func TestDeviceInfoMatchesIdentity(t *testing.T) {
+	old := DeviceInfo{Serial: "192.168.8.4:40000", SerialNo: "SN-A", Model: "Phone A", SDK: 34}
+	if !deviceInfoMatchesIdentity(old, DeviceInfo{Serial: "adb-new._adb-tls-connect._tcp", SerialNo: "sn-a", Model: "Phone A", SDK: 34}) {
+		t.Error("同硬件序列号换序列号形式应匹配")
+	}
+	if deviceInfoMatchesIdentity(old, DeviceInfo{Serial: "adb-other._adb-tls-connect._tcp", SerialNo: "SN-B", Model: "Phone A", SDK: 34}) {
+		t.Error("旧设备有硬件序列号时，不同序列号即使型号相同也不能匹配")
+	}
+	if deviceInfoMatchesIdentity(old, DeviceInfo{Serial: "192.168.8.4:40000", SerialNo: "SN-A", Model: "Phone A", SDK: 0}) {
+		t.Error("SDK<=0 表示 getprop 无响应，不能视为健康候选")
+	}
+	noSerial := DeviceInfo{Serial: "192.168.8.4:40000", Model: "Phone A", SDK: 34}
+	if !deviceInfoMatchesIdentity(noSerial, DeviceInfo{Serial: "adb-new._adb-tls-connect._tcp", Model: "Phone A", SDK: 34}) {
+		t.Error("旧设备无硬件序列号时应回退比较型号")
+	}
+	if !deviceInfoMatchesIdentity(DeviceInfo{Serial: "192.168.8.4:40000"}, DeviceInfo{Serial: "192.168.8.4:40000", SDK: 34}) {
+		t.Error("旧记录既无硬件序列号也无型号时应仅在相同连接序列号且 SDK 有效时兜底匹配")
+	}
+}
+
+func TestPrioritizeMdnsCandidates(t *testing.T) {
+	cands := []string{"192.168.50.9:40001", "192.168.50.2:40001", "192.168.50.2:40002"}
+	got := prioritizeMdnsCandidates(cands, "192.168.50.2:37000")
+	want := []string{"192.168.50.2:40001", "192.168.50.2:40002", "192.168.50.9:40001"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+}
+
 func TestSameHostCandidates(t *testing.T) {
 	candidates := []string{"192.168.50.9:40001", "192.168.50.2:40001", "192.168.50.2:40002", "bad"}
 	got := sameHostCandidates(candidates, "192.168.50.2:37000")

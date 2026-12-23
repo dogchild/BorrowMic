@@ -275,7 +275,7 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 		if serverGuard != nil {
 			serverGuard.verify(paths, con)
 		}
-		reconnected := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
+		reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -283,14 +283,13 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 			con.Bad(fmt.Sprintf("等待 %d 秒后设备仍未重新连接。", opts.ReconnectSec))
 			return 1
 		}
-		reconnectedInfo := adb.GetDeviceInfo(paths.Adb, *reconnected)
 		device = reconnected
 		info = reconnectedInfo
 		if err := saveConnectedDevice(cfg, device, info, save); err != nil {
 			con.Warn("保存重连后的设备信息失败：" + err.Error())
 		}
-		if reconnectedInfo.SDK < 30 || reconnectedInfo.SDK == 0 {
-			return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", reconnectedInfo.SDK, reconnectedInfo.Release))
+		if info.SDK < 30 || info.SDK == 0 {
+			return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
 		}
 		con.Ok(fmt.Sprintf("设备已重新连接：%s，继续剪贴板同步。", device.Serial))
 	}

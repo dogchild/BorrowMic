@@ -349,21 +349,20 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 				waitStopHint = "可从托盘退出停止"
 			}
 			con.Color(fmt.Sprintf("  正在等待设备重连并自动恢复采音（最多 %d 秒，%s）……", opts.ReconnectSec, waitStopHint), console.AttrYellow)
-			reconnected := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
+			reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
 			if ctx.Err() != nil {
 				return 0
 			}
 			if reconnected != nil {
-				reconnectedInfo := adb.GetDeviceInfo(paths.Adb, *reconnected)
 				device = reconnected
 				info = reconnectedInfo
 				if err := saveConnectedDevice(cfg, device, info, save); err != nil {
 					return fail(err.Error())
 				}
-				if reconnectedInfo.SDK < 30 || reconnectedInfo.SDK == 0 {
-					return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", reconnectedInfo.SDK, reconnectedInfo.Release))
+				if info.SDK < 30 || info.SDK == 0 {
+					return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
 				}
-				if reconnectedInfo.SDK == 30 {
+				if info.SDK == 30 {
 					con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")
 				}
 				con.Ok(fmt.Sprintf("设备已重新连接：%s，继续采音。", device.Serial))
