@@ -175,6 +175,12 @@ func runAdb(args []string) {
 			os.Exit(1)
 		}
 		addr := args[1]
+		for _, line := range strings.Split(readState("connect-already.txt"), "\n") {
+			if strings.TrimSpace(line) == addr {
+				fmt.Printf("already connected to %s\n", addr)
+				return
+			}
+		}
 		failCount := 0
 		if raw := strings.TrimSpace(readState("connect-fail-count.txt")); raw != "" {
 			failCount, _ = strconv.Atoi(raw)
@@ -245,6 +251,21 @@ func runAdb(args []string) {
 		}
 	default:
 		if len(args) >= 4 && args[0] == "-s" && args[2] == "shell" && args[3] == "getprop" {
+			serial := args[1]
+			for _, line := range strings.Split(readState("getprop-delay-serials.txt"), "\n") {
+				parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
+				if len(parts) == 2 && parts[0] == serial {
+					if ms, err := strconv.Atoi(parts[1]); err == nil && ms > 0 {
+						time.Sleep(time.Duration(ms) * time.Millisecond)
+					}
+				}
+			}
+			for _, line := range strings.Split(readState("getprop-bad-serials.txt"), "\n") {
+				if strings.TrimSpace(line) == serial {
+					fmt.Println("error: device offline")
+					return
+				}
+			}
 			if raw := strings.TrimSpace(readState("getprop-fail-count.txt")); raw != "" {
 				if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 					writeState("getprop-fail-count.txt", strconv.Itoa(n-1))
@@ -252,7 +273,6 @@ func runAdb(args []string) {
 					return
 				}
 			}
-			serial := args[1]
 			fmt.Printf("[ro.build.version.sdk]: [%s]\n", mockSDK(serial))
 			fmt.Println("[ro.build.version.release]: [14]")
 			fmt.Println("[ro.product.model]: [MockPhone 2206123SC]")
@@ -293,6 +313,17 @@ func runScrcpy(args []string) {
 		// 且下一次 getprop 读取暂时返回空结果；健康校验应继续等待而不是接受陈旧设备。
 		writeState("getprop-fail-count.txt", "1")
 		fmt.Println("WARN: Device disconnected (stale transport)")
+		os.Exit(2)
+	case "stale-stuck-exit2":
+		// 模拟旧 transport 长期半开：旧序列号一直列为 device，但 getprop 会阻塞到超时；
+		// 同时旧地址的 adb connect 返回 already connected，用于验证 mDNS 不会被饿死。
+		serial := strings.TrimSpace(readState("stale-bad-serial.txt"))
+		writeState("getprop-bad-serials.txt", serial)
+		if serial != "" {
+			writeState("getprop-delay-serials.txt", serial+"=2200")
+		}
+		writeState("getprop-fail-count.txt", "0")
+		fmt.Println("WARN: Device disconnected (stuck stale transport)")
 		os.Exit(2)
 	case "sleep":
 		writeState("scrcpy-pid.txt", strconv.Itoa(os.Getpid()))

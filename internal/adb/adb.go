@@ -50,6 +50,7 @@ var (
 	reWirelessPort = regexp.MustCompile(`:\d+$`)
 	reIPPort       = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}:\d+$`)
 	reConnected    = regexp.MustCompile(`(?i)connected to|already connected`)
+	reAlreadyConn  = regexp.MustCompile(`(?i)already connected`)
 	reMdnsAddr     = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}`)
 	reSdk          = regexp.MustCompile(`^\[ro\.build\.version\.sdk\]:\s*\[(.*)\]$`)
 	reRelease      = regexp.MustCompile(`^\[ro\.build\.version\.release\]:\s*\[(.*)\]$`)
@@ -170,9 +171,12 @@ func TryConnectWireless(adbPath, addr string, cfg *config.Config) bool {
 	return tryConnectWirelessContext(context.Background(), adbPath, addr, cfg)
 }
 
-func connectWirelessRaw(parent context.Context, adbPath, addr string) bool {
+// connectWirelessOutcome 区分“本次新建了连接”和“ADB 已存在同地址 transport”。
+// 后者可能是锁屏/重启 adbd 后残留的半开旧 transport；不能当作新连接成功，
+// 否则重连循环会跳过 mDNS 发现，新端口永远找不到。
+func connectWirelessOutcome(parent context.Context, adbPath, addr string) (fresh, already bool) {
 	if addr == "" || !reIPPort.MatchString(addr) {
-		return false
+		return false, false
 	}
 	if parent == nil {
 		parent = context.Background()
@@ -181,9 +185,20 @@ func connectWirelessRaw(parent context.Context, adbPath, addr string) bool {
 	defer cancel()
 	out, _, err := RunContext(ctx, adbPath, "connect", addr)
 	if err != nil || ctx.Err() != nil {
-		return false
+		return false, false
 	}
-	return reConnected.MatchString(out)
+	if reAlreadyConn.MatchString(out) {
+		return false, true
+	}
+	if reConnected.MatchString(out) {
+		return true, false
+	}
+	return false, false
+}
+
+func connectWirelessRaw(parent context.Context, adbPath, addr string) bool {
+	fresh, already := connectWirelessOutcome(parent, adbPath, addr)
+	return fresh || already
 }
 
 func tryConnectWirelessContext(parent context.Context, adbPath, addr string, cfg *config.Config) bool {
@@ -493,7 +508,13 @@ func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInf
 			}
 			if savedAddr != "" && (lastSavedAttempt.IsZero() || time.Since(lastSavedAttempt) >= addressRetryInterval) {
 				lastSavedAttempt = time.Now()
-				if tryConnectWirelessContext(ctx, adbPath, savedAddr, cfg) {
+				fresh, _ := connectWirelessOutcome(ctx, adbPath, savedAddr)
+				// 若旧 transport 仍在 ADB 列表中，adb connect 会返回 already connected；
+				// 这不算恢复成功，也不能跳过下面的 mDNS 新端口发现。
+				if fresh {
+					if cfg != nil {
+						cfg.LastWirelessAddress = savedAddr
+					}
 					connected = true
 				}
 			}

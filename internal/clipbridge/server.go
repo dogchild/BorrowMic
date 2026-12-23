@@ -178,12 +178,16 @@ func Run(ctx context.Context, o Options, clip Clipboard, rep Reporter) error {
 		// 清理顺序：先移除 adb reverse 与设备端 jar（此时本工具专用 ADB server 仍在运行），
 		// 再关闭本地连接与服务端子进程。若 ADB server 已消失就跳过 adb 清理，避免意外拉起新的 server。
 		if adbServerUp(o.AdbPath) {
+			// 清理命令必须有界：热关闭剪贴板或断线重连时，旧 transport 可能暂时半开，
+			// 不能让无超时的 adb 命令卡住 runner.stop 和后续断线重连。
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			if reverseCreated {
-				_, _, _ = adb.Run(o.AdbPath, "-s", o.Serial, "reverse", "--remove", "localabstract:"+socketName)
+				_, _, _ = adb.RunContext(cleanCtx, o.AdbPath, "-s", o.Serial, "reverse", "--remove", "localabstract:"+socketName)
 			}
-			if pushed {
-				_, _, _ = adb.Run(o.AdbPath, "-s", o.Serial, "shell", "rm", "-f", o.DeviceJarPath)
+			if pushed && cleanCtx.Err() == nil {
+				_, _, _ = adb.RunContext(cleanCtx, o.AdbPath, "-s", o.Serial, "shell", "rm", "-f", o.DeviceJarPath)
 			}
+			cancel()
 		}
 		if conn != nil {
 			_ = conn.Close()

@@ -382,6 +382,32 @@ func TestMainFlowReconnectWaitsForStaleGetpropMock(t *testing.T) {
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
+func TestMainFlowReconnectFindsMdnsWhileStaleTransportSaysAlreadyConnectedMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newSerial := "adb-mock-123._adb-tls-connect._tcp"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "connect-already.txt", oldAddr+"\n")
+	m.write(t, "connect-serial.txt", newSerial)
+	m.write(t, "stale-bad-serial.txt", oldAddr)
+	m.write(t, "serialno-map.txt", oldAddr+"=SN-A\n"+newSerial+"=SN-A\n")
+	m.write(t, "mdns.txt", newSerial+"\t_adb-tls-connect._tcp\t192.168.50.2:40001")
+	m.write(t, "scrcpy-modes.txt", "stale-stuck-exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "8")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s\nadb calls:\n%s", res.code, res.out, res.err, m.read("adb-calls.log"))
+	}
+	if !strings.Contains(res.out, "设备已重新连接："+newSerial+"，继续采音。") {
+		t.Errorf("应该通过 mDNS 发现新端口并重连，而不是被旧地址 already connected 卡住:\n%s", res.out)
+	}
+	calls := m.read("adb-calls.log")
+	if !strings.Contains(calls, "mdns | services") || !strings.Contains(calls, "connect | 192.168.50.2:40001") {
+		t.Errorf("旧 transport 返回 already connected 后仍应尝试 mDNS 新端口:\n%s", calls)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
 func TestMainFlowReconnectSkipsStaleOldAndPicksHealthyNewMock(t *testing.T) {
 	m := setupMockRoot(t)
 	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
