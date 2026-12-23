@@ -43,6 +43,28 @@ func DefaultOptions() Options {
 	}
 }
 
+// IsDesktop 判断本次启动是否走无窗口桌面模式（常驻托盘 + 设置页）。
+// 无参数默认进入桌面模式；-Tray 强制桌面模式且不自动显示设置页。
+// 任何显式模式/运行参数都保留原有命令行行为，以兼容脚本与集成测试。
+func IsDesktop(o *Options) bool {
+	if o == nil {
+		return false
+	}
+	if o.Tray {
+		return true
+	}
+	if o.Pair || o.Probe || o.Status || o.RestoreAudio || o.Clipboard || o.NoClipboard ||
+		o.ScreenOff || o.KeepAwake || o.NoSwitchDefault {
+		return false
+	}
+	d := DefaultOptions()
+	return o.Mode == d.Mode &&
+		o.Serial == "" && o.Address == "" &&
+		o.Source == d.Source && o.Codec == d.Codec &&
+		o.BitRate == d.BitRate && o.BufferMs == d.BufferMs &&
+		o.WaitSec == d.WaitSec && o.ReconnectSec == d.ReconnectSec
+}
+
 func Usage() string {
 	return strings.TrimSpace(`用法：BorrowMic.exe [参数]
 
@@ -62,7 +84,7 @@ func Usage() string {
   -Status                    查看运行状态
   -RestoreAudio              恢复默认录音设备
   -Clipboard                 仅运行剪贴板双向同步（仅在手机亮屏并解锁时可用，不采集麦克风，可单独常驻）
-  -Tray                      常驻系统托盘（主程序运行时自动拉起；双击托盘图标打开设置）
+  -Tray                      桌面模式但不自动打开设置页（仅驻留托盘；无参数启动默认显示设置页）
   -NoClipboard               本次不启动剪贴板同步（默认随借麦自动启动，仅手机亮屏并解锁时双向同步；也可在 config.json 设置 ClipboardSync=false）
   -NoSwitchDefault           不自动切换默认录音，也不设置按应用输出路由
   -ScreenOff                 实验性：启动后让手机熄屏

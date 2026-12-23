@@ -13,6 +13,7 @@ import (
 	"borrowmic/internal/adb"
 	"borrowmic/internal/config"
 	"borrowmic/internal/session"
+	"borrowmic/internal/uibridge"
 	"borrowmic/internal/win"
 )
 
@@ -21,6 +22,7 @@ type Options struct {
 	AdbPath    string
 	ConfigPath string
 	LockPath   string
+	BridgePath string
 	Version    string
 }
 
@@ -50,12 +52,30 @@ type State struct {
 	Version       string        `json:"version"`
 	MicEnabled    bool          `json:"micEnabled"`
 	ClipboardSync bool          `json:"clipboardSync"`
+	StartInTray   bool          `json:"startInTray"`
 	LanHint       string        `json:"lanHint"`
 	LanPrefix     string        `json:"lanPrefix"`
 	LanAlias      string        `json:"lanAlias"`
 	AdbReady      bool          `json:"adbReady"`
+	BackendAlive  bool          `json:"backendAlive"`
 	Devices       []SavedDevice `json:"devices"`
 	Pair          PairStatus    `json:"pair"`
+}
+
+// LogEntry 是设置页日志标签页展示的一行后台日志。
+type LogEntry struct {
+	Seq  int64  `json:"seq"`
+	Time string `json:"time"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// LogsResult 是增量日志查询结果；后台未运行时 BackendRunning=false，不返回错误。
+type LogsResult struct {
+	Entries        []LogEntry `json:"entries"`
+	Last           int64      `json:"last"`
+	BackendRunning bool       `json:"backendRunning"`
+	Message        string     `json:"message"`
 }
 
 type Service struct {
@@ -97,7 +117,7 @@ func (s *Service) SetEmitter(fn func(PairStatus)) {
 
 func (s *Service) Hint() *adb.LanHint { return s.hint }
 
-// GetState 汇总当前配置、已保存无线手机、当前有线设备和配对任务状态。
+// GetState 汇总当前配置、已保存无线手机、当前在线设备和配对任务状态。
 func (s *Service) GetState() (*State, error) {
 	cfg, _ := config.LoadReadOnly(s.opts.ConfigPath, nil)
 	if cfg == nil {
@@ -107,7 +127,9 @@ func (s *Service) GetState() (*State, error) {
 		Version:       s.opts.Version,
 		MicEnabled:    cfg.MicEnabled,
 		ClipboardSync: cfg.ClipboardSync,
+		StartInTray:   cfg.StartInTray,
 		AdbReady:      fileExists(s.opts.AdbPath),
+		BackendAlive:  s.backendAlive(),
 		Devices:       []SavedDevice{},
 	}
 	if h := s.hint; h != nil {
@@ -115,6 +137,22 @@ func (s *Service) GetState() (*State, error) {
 		st.LanPrefix = h.Prefix
 		st.LanAlias = h.Alias
 	}
+	type onlineDevice struct {
+		dev  adb.Device
+		info adb.DeviceInfo
+	}
+	// 只有常驻后台正在运行时才查询在线设备：复用后台管理的 15037 ADB server，
+	// 也避免后台被强杀后设置页轮询又自行拉起无人清理的 ADB server。
+	var online []onlineDevice
+	if st.AdbReady && st.BackendAlive {
+		for _, dev := range adb.GetDevices(s.opts.AdbPath) {
+			if dev.State != "device" {
+				continue
+			}
+			online = append(online, onlineDevice{dev: dev, info: adb.GetDeviceInfo(s.opts.AdbPath, dev)})
+		}
+	}
+	matched := make([]bool, len(online))
 	for _, d := range cfg.PairedDevices {
 		name := strings.TrimSpace(d.Name)
 		if name == "" {
@@ -123,7 +161,7 @@ func (s *Service) GetState() (*State, error) {
 		if name == "" {
 			name = d.Address
 		}
-		st.Devices = append(st.Devices, SavedDevice{
+		item := SavedDevice{
 			ID:              d.ID,
 			Name:            name,
 			Model:           d.Model,
@@ -135,35 +173,63 @@ func (s *Service) GetState() (*State, error) {
 			Connection:      "wireless",
 			Deletable:       true,
 			Default:         d.Address != "" && d.Address == cfg.LastWirelessAddress,
-		})
+		}
+		id := strings.TrimSpace(d.ID)
+		for i, od := range online {
+			if (d.Address != "" && od.dev.Serial == d.Address) ||
+				(od.info.Model != "" && od.info.Model == d.Model && id != "" && strings.TrimSpace(od.info.SerialNo) == id) ||
+				(id != "" && od.dev.Serial == id) ||
+				(id != "" && strings.TrimSpace(od.info.SerialNo) == id) {
+				item.Online = true
+				matched[i] = true
+				if item.Name == "" {
+					item.Name = strings.TrimSpace(od.info.Model)
+				}
+				break
+			}
+		}
+		st.Devices = append(st.Devices, item)
 	}
-	if st.AdbReady {
-		for _, d := range adb.GetDevices(s.opts.AdbPath) {
-			if d.State != "device" || d.Wireless {
-				continue
-			}
-			info := adb.GetDeviceInfo(s.opts.AdbPath, d)
-			id := strings.TrimSpace(info.SerialNo)
-			if id == "" {
-				id = d.Serial
-			}
-			name := strings.TrimSpace(info.Model)
-			if name == "" {
-				name = d.Serial
-			}
+	for i, od := range online {
+		if matched[i] {
+			continue
+		}
+		info := od.info
+		id := strings.TrimSpace(info.SerialNo)
+		if id == "" {
+			id = od.dev.Serial
+		}
+		name := strings.TrimSpace(info.Model)
+		if name == "" {
+			name = od.dev.Serial
+		}
+		if od.dev.Wireless {
 			st.Devices = append(st.Devices, SavedDevice{
 				ID:         id,
 				Name:       name,
 				Model:      info.Model,
 				Release:    info.Release,
 				SDK:        info.SDK,
-				Address:    d.Serial,
-				Connection: "usb",
+				Address:    od.dev.Serial,
+				Connection: "wireless",
 				Deletable:  false,
-				Default:    false,
+				Default:    od.dev.Serial != "" && od.dev.Serial == cfg.LastWirelessAddress,
 				Online:     true,
 			})
+			continue
 		}
+		st.Devices = append(st.Devices, SavedDevice{
+			ID:         id,
+			Name:       name,
+			Model:      info.Model,
+			Release:    info.Release,
+			SDK:        info.SDK,
+			Address:    od.dev.Serial,
+			Connection: "usb",
+			Deletable:  false,
+			Default:    false,
+			Online:     true,
+		})
 	}
 	s.pairMu.Lock()
 	st.Pair = clonePairStatus(s.pairStatus)
@@ -181,6 +247,53 @@ func (s *Service) SetFeatures(micEnabled, clipboardSync bool) error {
 		c.ClipboardSync = clipboardSync
 		return nil
 	})
+}
+
+// SetStartInTray 设置下次启动 BorrowMic.exe 时是否直接驻留托盘、不显示设置界面。
+func (s *Service) SetStartInTray(enabled bool) error {
+	return config.Update(s.opts.ConfigPath, func(c *config.Config) error {
+		c.StartInTray = enabled
+		return nil
+	})
+}
+
+func (s *Service) backendAlive() bool {
+	if strings.TrimSpace(s.opts.BridgePath) == "" {
+		return false
+	}
+	c, err := uibridge.OpenClient(s.opts.BridgePath, 350*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	return c.Ping() == nil
+}
+
+// GetLogs 增量读取常驻后台的日志；后台未运行时返回 BackendRunning=false 而不是报错。
+func (s *Service) GetLogs(since int64) (*LogsResult, error) {
+	if since < 0 {
+		since = 0
+	}
+	res := &LogsResult{Entries: []LogEntry{}, Last: since}
+	if strings.TrimSpace(s.opts.BridgePath) == "" {
+		res.Message = "借麦后台未运行。请先启动 BorrowMic.exe，再打开本窗口查看日志。"
+		return res, nil
+	}
+	client, err := uibridge.OpenClient(s.opts.BridgePath, 900*time.Millisecond)
+	if err != nil {
+		res.Message = "借麦后台未运行。请先启动 BorrowMic.exe，再打开本窗口查看日志。"
+		return res, nil
+	}
+	entries, last, err := client.Logs(since)
+	if err != nil {
+		res.Message = "借麦后台未运行或暂时无法连接。"
+		return res, nil
+	}
+	res.BackendRunning = true
+	res.Last = last
+	for _, e := range entries {
+		res.Entries = append(res.Entries, LogEntry{Seq: e.Seq, Time: e.Time, Kind: e.Kind, Text: e.Text})
+	}
+	return res, nil
 }
 
 // DeleteDevice 删除已保存的无线手机；有线设备不落盘，也不能通过此方法删除。
@@ -502,7 +615,7 @@ func (s *Service) Shutdown() {
 		return
 	}
 	s.shutdownDone = true
-	if !s.snapshotTaken || s.lockWasActive || len(s.serversBefore) > 0 {
+	if !s.snapshotTaken {
 		return
 	}
 	if s.opts.LockPath != "" && session.InspectLock(s.opts.LockPath).Active {

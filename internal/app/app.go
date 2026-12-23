@@ -19,16 +19,16 @@ import (
 
 const Version = "1.1.0"
 
-// Run 是 BorrowMic 主程序入口。
+// Run 是 BorrowMic 主程序入口：无参数默认走无窗口桌面模式，显式参数保留命令行行为。
 func Run(opts *cli.Options, root string) int {
+	if cli.IsDesktop(opts) {
+		return runDesktop(opts, root, opts.Tray)
+	}
 	con := console.New()
 	return runWithConsole(opts, root, con)
 }
 
 func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitCode int) {
-	if opts.Tray {
-		return runTray(root)
-	}
 	defer func() {
 		if opts.PauseOnError && exitCode != 0 {
 			con.Plain("")
@@ -112,7 +112,6 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 		}
 		return 0
 	}
-	ensureTray(root)
 	runClipboardBranch := func() int {
 		clipCtx, stopClip := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stopClip()
@@ -273,9 +272,13 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 		con.Color("  请确认 Windows“应用音量和设备偏好”里 scrcpy.exe 的输出是虚拟声卡，且会议软件麦克风选择虚拟录音端。", console.AttrDarkGray)
 	}
 
+	stopHint := "按 Ctrl+C 停止"
+	if con.IsDesktopMode() {
+		stopHint = "右键托盘图标选择“退出”"
+	}
 	con.Plain("")
 	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)
-	con.Color("  借麦运行中。按 Ctrl+C 停止，停止后会自动恢复默认录音（麦克风）设备。", console.AttrGreen)
+	con.Color("  借麦运行中。"+stopHint+"，退出后会自动恢复默认录音（麦克风）设备。", console.AttrGreen)
 	con.Color(fmt.Sprintf("  会议/录音软件里的麦克风请选择：“%s”", virtualPair.Dshow), console.AttrGreen)
 	con.Color("  建议戴耳机，避免电脑扬声器声音进入手机麦克风造成回声。", console.AttrDarkGray)
 	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)
@@ -326,7 +329,11 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 			clipRunner.stop()
 			con.Warn("与手机的连接已断开（scrcpy 退出码 2）。")
 			con.Plain("  小米 HyperOS 等系统在锁屏 / 解锁时会重启 adbd，ADB 会短暂断开一下；不是麦克风异常。")
-			con.Color(fmt.Sprintf("  正在等待设备重连并自动恢复采音（最多 %d 秒，按 Ctrl+C 停止）……", opts.ReconnectSec), console.AttrYellow)
+			waitStopHint := "按 Ctrl+C 停止"
+			if con.IsDesktopMode() {
+				waitStopHint = "可从托盘退出停止"
+			}
+			con.Color(fmt.Sprintf("  正在等待设备重连并自动恢复采音（最多 %d 秒，%s）……", opts.ReconnectSec, waitStopHint), console.AttrYellow)
 			reconnected := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
 			if ctx.Err() != nil {
 				return 0

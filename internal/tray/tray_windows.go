@@ -143,7 +143,7 @@ type trayApp struct {
 	taskbarCreated uint32
 }
 
-// MutexExists 报告托盘进程是否已在运行（供主程序避免重复拉起）。
+// MutexExists 报告是否已有常驻实例持有单实例互斥量。
 func MutexExists() bool {
 	name, err := windows.UTF16PtrFromString(MutexName)
 	if err != nil {
@@ -157,33 +157,37 @@ func MutexExists() bool {
 	return true
 }
 
-func acquireMutex() (windows.Handle, bool, error) {
+// Instance 持有常驻实例的命名互斥量；程序退出时调用 Close 释放。
+type Instance struct {
+	handle windows.Handle
+}
+
+// AcquireInstance 尝试抢占单实例互斥量；already=true 表示已有常驻实例在运行。
+func AcquireInstance() (inst *Instance, already bool, err error) {
 	name, err := windows.UTF16PtrFromString(MutexName)
 	if err != nil {
-		return 0, false, err
+		return nil, false, err
 	}
 	r, _, callErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(name)))
 	if r == 0 {
-		return 0, false, fmt.Errorf("创建托盘互斥量失败：%v", callErr)
+		return nil, false, fmt.Errorf("创建托盘互斥量失败：%v", callErr)
 	}
 	if errno, ok := callErr.(syscall.Errno); ok && errno == windows.ERROR_ALREADY_EXISTS {
-		return windows.Handle(r), true, nil
+		return &Instance{handle: windows.Handle(r)}, true, nil
 	}
-	return windows.Handle(r), false, nil
+	return &Instance{handle: windows.Handle(r)}, false, nil
 }
 
-// Run 启动托盘消息循环并阻塞，直到用户选择“退出”。uiExePath 为按需拉起的设置窗口程序。
-func Run(uiExePath string) error {
-	mu, already, err := acquireMutex()
-	if err != nil {
-		return err
+func (i *Instance) Close() {
+	if i != nil && i.handle != 0 {
+		_ = windows.CloseHandle(i.handle)
+		i.handle = 0
 	}
-	if already {
-		_ = windows.CloseHandle(mu)
-		return nil
-	}
-	defer windows.CloseHandle(mu)
+}
 
+// Run 启动托盘消息循环并阻塞，直到用户从托盘菜单选择“退出”。
+// 退出时先优雅关闭设置窗口，再调用 onExit 执行后台清理（可传 nil）。
+func Run(uiExePath string, onExit func()) error {
 	className, err := windows.UTF16PtrFromString("BorrowMicTrayHiddenWindow")
 	if err != nil {
 		return err
@@ -240,6 +244,9 @@ func Run(uiExePath string) error {
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 	}
 	app.stopUI()
+	if onExit != nil {
+		onExit()
+	}
 	return nil
 }
 
@@ -336,27 +343,32 @@ func (a *trayApp) showMenu() {
 }
 
 func (a *trayApp) openUI() {
-	if strings.TrimSpace(a.uiExe) == "" {
+	OpenUI(a.uiExe)
+}
+
+// OpenUI 按需拉起设置窗口程序；若设置窗口已打开，Wails 单实例会聚焦现有窗口。
+func OpenUI(uiExe string) {
+	if strings.TrimSpace(uiExe) == "" {
 		return
 	}
-	if _, err := os.Stat(a.uiExe); err != nil {
-		showMessageBox("未找到设置界面程序：\n"+a.uiExe+"\n\n请确认 BorrowMicUI.exe 与 BorrowMic.exe 在同一目录。", "借麦")
+	if _, err := os.Stat(uiExe); err != nil {
+		ShowMessageBox("未找到设置界面程序：\n"+uiExe+"\n\n请确认 BorrowMicUI.exe 与 BorrowMic.exe 在同一目录。", "借麦")
 		return
 	}
-	cmd := exec.Command(a.uiExe)
+	cmd := exec.Command(uiExe)
 	// 设置页是 GUI 子系统程序，不显示控制台；不要设置 HideWindow/SW_HIDE，否则窗口会以隐藏状态启动。
-	cmd.Dir = filepath.Dir(a.uiExe)
+	cmd.Dir = filepath.Dir(uiExe)
 	if err := cmd.Start(); err != nil {
-		showMessageBox("启动设置界面失败：\n"+err.Error(), "借麦")
+		ShowMessageBox("启动设置界面失败：\n"+err.Error(), "借麦")
 		return
 	}
 	_ = cmd.Process.Release()
 }
 
-// stopUI 在托盘退出时结束仍在运行的设置窗口进程（按完整路径匹配，避免误伤其他程序）。
+// StopUI 在托盘退出时结束仍在运行的设置窗口进程（按完整路径匹配，避免误伤其他程序）。
 // 先给设置窗口发送 WM_CLOSE 让其正常退出并清理临时 ADB server，超时后再强制结束。
-func (a *trayApp) stopUI() {
-	target := strings.TrimSpace(a.uiExe)
+func StopUI(uiExe string) {
+	target := strings.TrimSpace(uiExe)
 	if target == "" {
 		return
 	}
@@ -453,7 +465,11 @@ func copyUTF16(dst []uint16, s string) {
 	}
 }
 
-func showMessageBox(text, title string) {
+func (a *trayApp) stopUI() {
+	StopUI(a.uiExe)
+}
+
+func ShowMessageBox(text, title string) {
 	t, err := windows.UTF16PtrFromString(text)
 	if err != nil {
 		return

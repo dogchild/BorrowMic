@@ -238,7 +238,11 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 			return fail(err.Error())
 		}
 
-		con.Plain("  剪贴板同步运行中：仅在手机亮屏并解锁时双向同步。按 Ctrl+C 停止。")
+		clipStopHint := "按 Ctrl+C 停止。"
+		if con.IsDesktopMode() {
+			clipStopHint = "退出请右键托盘图标选择“退出”。"
+		}
+		con.Plain("  剪贴板同步运行中：仅在手机亮屏并解锁时双向同步。" + clipStopHint)
 		con.Plain("")
 
 		serial := device.Serial

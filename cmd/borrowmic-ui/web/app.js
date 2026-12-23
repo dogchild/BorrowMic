@@ -5,6 +5,13 @@ const $ = (id) => document.getElementById(id);
 
 const els = {
   version: $("version"),
+  backendBadge: $("backend-badge"),
+  tabs: Array.from(document.querySelectorAll(".tab")),
+  panels: {
+    connect: $("panel-connect"),
+    features: $("panel-features"),
+    logs: $("panel-logs"),
+  },
   adbWarning: $("adb-warning"),
   refreshBtn: $("refresh-btn"),
   deviceList: $("device-list"),
@@ -29,19 +36,36 @@ const els = {
   chkMic: $("chk-mic"),
   chkClip: $("chk-clip"),
   chkFile: $("chk-file"),
+  chkTrayOnly: $("chk-tray-only"),
+  logsSubtitle: $("logs-subtitle"),
+  logsAutoScroll: $("logs-autoscroll"),
+  logsClear: $("logs-clear"),
+  logsStatus: $("logs-status"),
+  logsView: $("logs-view"),
   toast: $("toast"),
 };
 
 const ACTIVE_STATES = ["pairing", "discovering", "connecting"];
 const PHONE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>';
+const MAX_LOG_LINES = 800;
 
 let state = null;
 let pairStatus = { state: "idle", message: "", logs: [] };
 let pairPanelOpen = false;
 let connectMode = false;
 let savingFeatures = false;
+let savingTrayOnly = false;
 let toastTimer = 0;
+
+// 多 Tab：日志 Tab 采用懒加载，只有切换到日志页才开始请求和轮询。
+let activeTab = "connect";
+let logsLoaded = false;
+let logsPolling = false;
+let logsTimer = 0;
+let logsLastSeq = 0;
+let logsBackendAlive = false;
+let connectTimer = 0;
 
 function errText(e) {
   if (!e) return "未知错误";
@@ -69,7 +93,14 @@ function normalizePair(p) {
   };
 }
 
-async function refreshState() {
+function setBackendBadge(alive) {
+  logsBackendAlive = !!alive;
+  els.backendBadge.textContent = alive ? "后台运行中" : "后台未运行";
+  els.backendBadge.classList.toggle("online", !!alive);
+  els.backendBadge.classList.toggle("offline", !alive);
+}
+
+async function refreshState(silent = false) {
   try {
     const st = await UIService.GetState();
     state = st;
@@ -78,9 +109,10 @@ async function refreshState() {
       pairPanelOpen = true;
       connectMode = pairStatus.state === "need_connect" || connectMode;
     }
+    setBackendBadge(!!st.backendAlive);
     render();
   } catch (e) {
-    toast("读取设置失败：" + errText(e), true);
+    if (!silent) toast("读取设置失败：" + errText(e), true);
   }
 }
 
@@ -93,8 +125,123 @@ function render() {
   }
   els.chkMic.checked = !!state.micEnabled;
   els.chkClip.checked = !!state.clipboardSync;
+  els.chkTrayOnly.checked = !!state.startInTray;
   renderDevices();
   renderPair();
+}
+
+function switchTab(tab) {
+  if (!els.panels[tab]) return;
+  activeTab = tab;
+  for (const btn of els.tabs) {
+    const on = btn.dataset.tab === tab;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  }
+  for (const [name, panel] of Object.entries(els.panels)) {
+    panel.classList.toggle("hidden", name !== tab);
+  }
+  if (tab === "connect") {
+    startConnectPoll();
+  } else {
+    stopConnectPoll();
+  }
+  if (tab === "logs") {
+    startLogs();
+  } else {
+    stopLogs();
+  }
+}
+
+// 连接页每 3 秒静默刷新一次，后台刚连上手机或拔出 USB 时列表能自动更新；离开连接页即停止。
+function startConnectPoll() {
+  if (!connectTimer) {
+    connectTimer = setInterval(() => {
+      if (activeTab === "connect" && !document.hidden) refreshState(true);
+    }, 3000);
+  }
+}
+
+function stopConnectPoll() {
+  if (connectTimer) {
+    clearInterval(connectTimer);
+    connectTimer = 0;
+  }
+}
+
+function startLogs() {
+  if (!logsLoaded) {
+    logsLoaded = true;
+    els.logsView.replaceChildren();
+    logsLastSeq = 0;
+    els.logsSubtitle.textContent = "正在加载后台日志…";
+  }
+  if (!logsTimer) {
+    pollLogs();
+    logsTimer = setInterval(pollLogs, 1500);
+  }
+}
+
+function stopLogs() {
+  if (logsTimer) {
+    clearInterval(logsTimer);
+    logsTimer = 0;
+  }
+}
+
+function appendLogEntries(entries) {
+  if (!entries || entries.length === 0) return;
+  const frag = document.createDocumentFragment();
+  for (const e of entries) {
+    const line = document.createElement("div");
+    line.className = "log-line kind-" + (e.kind || "info");
+    const ts = document.createElement("span");
+    ts.className = "log-time";
+    ts.textContent = e.time || "";
+    const txt = document.createElement("span");
+    txt.className = "log-text";
+    txt.textContent = e.text || "";
+    line.append(ts, txt);
+    frag.appendChild(line);
+  }
+  els.logsView.appendChild(frag);
+  while (els.logsView.childElementCount > MAX_LOG_LINES) {
+    els.logsView.removeChild(els.logsView.firstElementChild);
+  }
+  if (els.logsAutoScroll.checked) {
+    els.logsView.scrollTop = els.logsView.scrollHeight;
+  }
+}
+
+async function pollLogs() {
+  if (activeTab !== "logs" || logsPolling) return;
+  logsPolling = true;
+  try {
+    const res = await UIService.GetLogs(logsLastSeq);
+    setBackendBadge(!!(res && res.backendRunning));
+    if (res && res.backendRunning) {
+      els.logsStatus.classList.add("hidden");
+      els.logsStatus.textContent = "";
+      if (res.entries && res.entries.length) {
+        appendLogEntries(res.entries);
+      }
+      if (typeof res.last === "number" && res.last > logsLastSeq) {
+        logsLastSeq = res.last;
+      }
+      els.logsSubtitle.textContent = "仅在本标签页打开时每 1.5 秒增量刷新；关闭或切换到其他标签后停止请求。";
+    } else {
+      const msg = (res && res.message) || "借麦后台未运行。请先启动 BorrowMic.exe，再打开本窗口查看日志。";
+      els.logsStatus.textContent = msg;
+      els.logsStatus.classList.remove("hidden");
+      els.logsSubtitle.textContent = "后台未运行，暂无可读取的日志。";
+    }
+  } catch (e) {
+    setBackendBadge(false);
+    els.logsStatus.textContent = "读取后台日志失败：" + errText(e);
+    els.logsStatus.classList.remove("hidden");
+  } finally {
+    logsPolling = false;
+  }
 }
 
 function formatAddress(d) {
@@ -159,6 +306,13 @@ function deviceRow(d) {
     def.className = "badge default";
     def.textContent = "默认";
     title.appendChild(def);
+  }
+
+  if (!d.online) {
+    const off = document.createElement("span");
+    off.className = "badge offline";
+    off.textContent = "离线";
+    title.appendChild(off);
   }
 
   const meta = document.createElement("div");
@@ -350,12 +504,29 @@ async function onFeatureChange() {
   }
 }
 
+async function onTrayOnlyChange() {
+  if (savingTrayOnly || !state) return;
+  savingTrayOnly = true;
+  const enabled = els.chkTrayOnly.checked;
+  try {
+    await UIService.SetStartInTray(enabled);
+    state.startInTray = enabled;
+    toast("已保存，下次启动借麦时生效");
+  } catch (e) {
+    toast("保存失败：" + errText(e), true);
+    els.chkTrayOnly.checked = !!state.startInTray;
+  } finally {
+    savingTrayOnly = false;
+  }
+}
+
 Events.On("pair:update", (ev) => {
   const p = normalizePair(ev && ev.data);
   pairStatus = p;
   if (p.state === "need_connect") {
     connectMode = true;
     pairPanelOpen = true;
+    switchTab("connect");
   }
   if (p.state === "connected") {
     connectMode = false;
@@ -372,6 +543,9 @@ Events.On("pair:update", (ev) => {
   renderPair();
 });
 
+for (const btn of els.tabs) {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+}
 els.pairToggle.addEventListener("click", () => {
   pairPanelOpen = !pairPanelOpen;
   renderPair();
@@ -383,9 +557,15 @@ els.pairCancel.addEventListener("click", onCancelPair);
 els.connectCancel.addEventListener("click", onCancelPair);
 els.chkMic.addEventListener("change", onFeatureChange);
 els.chkClip.addEventListener("change", onFeatureChange);
+els.chkTrayOnly.addEventListener("change", onTrayOnlyChange);
 els.refreshBtn.addEventListener("click", async () => {
   await refreshState();
   toast("已刷新");
 });
+els.logsClear.addEventListener("click", () => {
+  els.logsView.replaceChildren();
+  els.logsSubtitle.textContent = "已清空当前显示；新日志会继续追加。";
+});
 
+switchTab("connect");
 refreshState();

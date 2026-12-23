@@ -6,6 +6,114 @@
 // @ts-ignore: Unused imports
 import { Create as $Create } from "/wails/runtime.js";
 
+/**
+ * LogEntry 是设置页日志标签页展示的一行后台日志。
+ */
+export class LogEntry {
+    /**
+     * Creates a new LogEntry instance.
+     * @param {Partial<LogEntry>} [$$source = {}] - The source object to create the LogEntry.
+     */
+    constructor($$source = {}) {
+        if (!("seq" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["seq"] = 0;
+        }
+        if (!("time" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["time"] = "";
+        }
+        if (!("kind" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["kind"] = "";
+        }
+        if (!("text" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["text"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LogEntry instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {LogEntry}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new LogEntry(/** @type {Partial<LogEntry>} */($$parsedSource));
+    }
+}
+
+/**
+ * LogsResult 是增量日志查询结果；后台未运行时 BackendRunning=false，不返回错误。
+ */
+export class LogsResult {
+    /**
+     * Creates a new LogsResult instance.
+     * @param {Partial<LogsResult>} [$$source = {}] - The source object to create the LogsResult.
+     */
+    constructor($$source = {}) {
+        if (!("entries" in $$source)) {
+            /**
+             * @member
+             * @type {LogEntry[]}
+             */
+            this["entries"] = [];
+        }
+        if (!("last" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["last"] = 0;
+        }
+        if (!("backendRunning" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["backendRunning"] = false;
+        }
+        if (!("message" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LogsResult instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {LogsResult}
+     */
+    static createFrom($$source = {}) {
+        const $$createField0_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("entries" in $$parsedSource) {
+            $$parsedSource["entries"] = $$createField0_0($$parsedSource["entries"]);
+        }
+        return new LogsResult(/** @type {Partial<LogsResult>} */($$parsedSource));
+    }
+}
+
 export class PairStatus {
     /**
      * Creates a new PairStatus instance.
@@ -44,7 +152,7 @@ export class PairStatus {
      * @returns {PairStatus}
      */
     static createFrom($$source = {}) {
-        const $$createField2_0 = $$createType0;
+        const $$createField2_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("logs" in $$parsedSource) {
             $$parsedSource["logs"] = $$createField2_0($$parsedSource["logs"]);
@@ -189,6 +297,13 @@ export class State {
              */
             this["clipboardSync"] = false;
         }
+        if (!("startInTray" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["startInTray"] = false;
+        }
         if (!("lanHint" in $$source)) {
             /**
              * @member
@@ -217,6 +332,13 @@ export class State {
              */
             this["adbReady"] = false;
         }
+        if (!("backendAlive" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["backendAlive"] = false;
+        }
         if (!("devices" in $$source)) {
             /**
              * @member
@@ -241,21 +363,23 @@ export class State {
      * @returns {State}
      */
     static createFrom($$source = {}) {
-        const $$createField7_0 = $$createType2;
-        const $$createField8_0 = $$createType3;
+        const $$createField9_0 = $$createType4;
+        const $$createField10_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("devices" in $$parsedSource) {
-            $$parsedSource["devices"] = $$createField7_0($$parsedSource["devices"]);
+            $$parsedSource["devices"] = $$createField9_0($$parsedSource["devices"]);
         }
         if ("pair" in $$parsedSource) {
-            $$parsedSource["pair"] = $$createField8_0($$parsedSource["pair"]);
+            $$parsedSource["pair"] = $$createField10_0($$parsedSource["pair"]);
         }
         return new State(/** @type {Partial<State>} */($$parsedSource));
     }
 }
 
 // Private type creation functions
-const $$createType0 = $Create.Array($Create.Any);
-const $$createType1 = SavedDevice.createFrom;
-const $$createType2 = $Create.Array($$createType1);
-const $$createType3 = PairStatus.createFrom;
+const $$createType0 = LogEntry.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = $Create.Array($Create.Any);
+const $$createType3 = SavedDevice.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = PairStatus.createFrom;

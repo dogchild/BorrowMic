@@ -15,7 +15,7 @@ try {
     $env:GOARCH = 'amd64'
 
     $code = 0
-    & go build -trimpath -ldflags '-s -w' -o $output ./cmd/borrowmic
+    & go build -trimpath -ldflags '-H windowsgui -s -w' -o $output ./cmd/borrowmic
     $code = $LASTEXITCODE
     if ($code -eq 0) {
         Write-Host "已构建：$output"

@@ -36,6 +36,7 @@ type Config struct {
 	LastMode            string         `json:"LastMode"`
 	ClipboardSync       bool           `json:"ClipboardSync"`
 	MicEnabled          bool           `json:"MicEnabled"`
+	StartInTray         bool           `json:"StartInTray"`
 	PairedDevices       []PairedDevice `json:"PairedDevices"`
 }
 

@@ -21,6 +21,7 @@ type Paths struct {
 	AudioState string
 	Lock       string
 	Marker     string
+	Bridge     string
 }
 
 func ResolvePaths(root string) Paths {
@@ -36,6 +37,7 @@ func ResolvePaths(root string) Paths {
 		AudioState: filepath.Join(binDir, "audio-state.json"),
 		Lock:       filepath.Join(binDir, "session.lock"),
 		Marker:     filepath.Join(binDir, "adb-server.json"),
+		Bridge:     filepath.Join(binDir, "ui-bridge.json"),
 	}
 }
 

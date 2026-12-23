@@ -39,11 +39,21 @@ export function DeleteDevice(id) {
 }
 
 /**
+ * @param {number} since
+ * @returns {$CancellablePromise<settings$0.LogsResult | null>}
+ */
+export function GetLogs(since) {
+    return $Call.ByID(1027555094, since).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType1($result);
+    }));
+}
+
+/**
  * @returns {$CancellablePromise<settings$0.State | null>}
  */
 export function GetState() {
     return $Call.ByID(2002804902).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType1($result);
+        return $$createType3($result);
     }));
 }
 
@@ -65,6 +75,14 @@ export function SetFeatures(micEnabled, clipboardSync) {
 }
 
 /**
+ * @param {boolean} enabled
+ * @returns {$CancellablePromise<void>}
+ */
+export function SetStartInTray(enabled) {
+    return $Call.ByID(2801975104, enabled);
+}
+
+/**
  * @param {string} pairAddress
  * @param {string} code
  * @returns {$CancellablePromise<void>}
@@ -74,5 +92,7 @@ export function StartPair(pairAddress, code) {
 }
 
 // Private type creation functions
-const $$createType0 = settings$0.State.createFrom;
+const $$createType0 = settings$0.LogsResult.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
+const $$createType2 = settings$0.State.createFrom;
+const $$createType3 = $Create.Nullable($$createType2);

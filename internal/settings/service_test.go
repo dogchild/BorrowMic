@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"borrowmic/internal/config"
+	"borrowmic/internal/uibridge"
 )
 
 func newTestService(t *testing.T) (*Service, string) {
@@ -189,4 +190,79 @@ func TestShutdownIdempotentWithoutAdb(t *testing.T) {
 	svc, _ := newTestService(t)
 	svc.Shutdown()
 	svc.Shutdown()
+}
+
+func TestSetStartInTrayPreservesOtherFields(t *testing.T) {
+	svc, cfgPath := newTestService(t)
+	if err := svc.SetFeatures(true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetStartInTray(true); err != nil {
+		t.Fatal(err)
+	}
+	got := config.Load(cfgPath, nil)
+	if !got.StartInTray || !got.MicEnabled || got.ClipboardSync {
+		t.Fatalf("启动方式保存异常：%+v", got)
+	}
+	st, err := svc.GetState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.StartInTray || st.BackendAlive {
+		t.Fatalf("state.startInTray=%v backendAlive=%v", st.StartInTray, st.BackendAlive)
+	}
+}
+
+func TestGetLogsWithoutBridge(t *testing.T) {
+	svc, _ := newTestService(t)
+	res, err := svc.GetLogs(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.BackendRunning || len(res.Entries) != 0 || res.Message == "" {
+		t.Fatalf("res=%+v", res)
+	}
+}
+
+func TestGetLogsViaBridge(t *testing.T) {
+	dir := t.TempDir()
+	bridgePath := filepath.Join(dir, "bin", "ui-bridge.json")
+	hub := uibridge.NewHub(20)
+	br, err := uibridge.Start(bridgePath, hub, "test", os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+	hub.Add("ok", "第一行")
+	svc := New(Options{
+		Root:       dir,
+		AdbPath:    filepath.Join(dir, "scrcpy", "adb.exe"),
+		ConfigPath: filepath.Join(dir, "config.json"),
+		LockPath:   filepath.Join(dir, "bin", "session.lock"),
+		BridgePath: bridgePath,
+		Version:    "test",
+	})
+	t.Cleanup(svc.Shutdown)
+	st, err := svc.GetState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.BackendAlive {
+		t.Fatal("桥可用时 BackendAlive 应为 true")
+	}
+	res, err := svc.GetLogs(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.BackendRunning || len(res.Entries) != 1 || res.Entries[0].Text != "第一行" || res.Last != 1 {
+		t.Fatalf("res=%+v", res)
+	}
+	hub.Add("warn", "第二行")
+	res, err = svc.GetLogs(res.Last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].Kind != "warn" || res.Entries[0].Text != "第二行" || res.Last != 2 {
+		t.Fatalf("增量 res=%+v", res)
+	}
 }

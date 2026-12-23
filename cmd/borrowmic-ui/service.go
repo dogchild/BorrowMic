@@ -15,6 +15,14 @@ func (u *UIService) SetFeatures(micEnabled, clipboardSync bool) error {
 	return u.svc.SetFeatures(micEnabled, clipboardSync)
 }
 
+func (u *UIService) SetStartInTray(enabled bool) error {
+	return u.svc.SetStartInTray(enabled)
+}
+
+func (u *UIService) GetLogs(since int64) (*settings.LogsResult, error) {
+	return u.svc.GetLogs(since)
+}
+
 func (u *UIService) DeleteDevice(id string) error {
 	return u.svc.DeleteDevice(id)
 }

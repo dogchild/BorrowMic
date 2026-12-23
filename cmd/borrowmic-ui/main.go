@@ -35,6 +35,7 @@ func main() {
 		AdbPath:    paths.Adb,
 		ConfigPath: paths.Config,
 		LockPath:   paths.Lock,
+		BridgePath: paths.Bridge,
 		Version:    app.Version,
 	})
 
