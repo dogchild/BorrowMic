@@ -19,6 +19,11 @@ func (u *UIService) SetFeatures(micEnabled, clipboardSync bool) error {
 	return u.svc.SetFeatures(micEnabled, clipboardSync)
 }
 
+// SaveFeatures 保存功能开关与启动方式；后台运行时立即热应用麦克风/剪贴板开关。
+func (u *UIService) SaveFeatures(micEnabled, clipboardSync, startInTray bool) error {
+	return u.svc.SaveFeatures(micEnabled, clipboardSync, startInTray)
+}
+
 func (u *UIService) SetStartInTray(enabled bool) error {
 	return u.svc.SetStartInTray(enabled)
 }

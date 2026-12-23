@@ -108,7 +108,7 @@
           <div class="card-head">
             <div>
               <h2>功能开关</h2>
-              <p class="hint">勾选需要启用的功能。改动立即保存，下次启动 BorrowMic.exe 时生效。</p>
+              <p class="hint">勾选需要启用的功能，点击下方“保存”后立即生效，无需重启软件。</p>
             </div>
           </div>
 
@@ -141,7 +141,7 @@
           <div class="card-head">
             <div>
               <h2>启动方式</h2>
-              <p class="hint">控制启动 BorrowMic.exe 时的窗口行为。改动立即保存，下次启动生效。</p>
+              <p class="hint">控制启动 BorrowMic.exe 时的窗口行为；随上方“保存”一起保存，下次启动生效。</p>
             </div>
           </div>
           <div class="feature-list">
@@ -154,6 +154,11 @@
             </label>
           </div>
         </section>
+
+        <div class="feature-actions">
+          <button id="feature-save" class="btn primary" type="button" disabled>保存</button>
+          <span id="feature-status" class="feature-status" role="status"></span>
+        </div>
 
         <p class="footnote">关闭设置窗口只会释放设置进程与 WebView2；借麦后台继续驻留托盘，双击托盘图标可再次打开设置。</p>
       </section>

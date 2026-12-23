@@ -86,6 +86,17 @@ export function GetState() {
 }
 
 /**
+ * SaveFeatures 保存功能开关与启动方式；后台运行时立即热应用麦克风/剪贴板开关。
+ * @param {boolean} micEnabled
+ * @param {boolean} clipboardSync
+ * @param {boolean} startInTray
+ * @returns {$CancellablePromise<void>}
+ */
+export function SaveFeatures(micEnabled, clipboardSync, startInTray) {
+    return $Call.ByID(2593154177, micEnabled, clipboardSync, startInTray);
+}
+
+/**
  * @param {string} id
  * @returns {$CancellablePromise<void>}
  */

@@ -66,6 +66,20 @@ export class SessionState {
              */
             this["message"] = "";
         }
+        if (!("micEnabled" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["micEnabled"] = false;
+        }
+        if (!("clipboardSync" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["clipboardSync"] = false;
+        }
 
         Object.assign(this, $$source);
     }

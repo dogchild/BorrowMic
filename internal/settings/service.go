@@ -51,18 +51,20 @@ type PairStatus struct {
 }
 
 type State struct {
-	Version       string                `json:"version"`
-	MicEnabled    bool                  `json:"micEnabled"`
-	ClipboardSync bool                  `json:"clipboardSync"`
-	StartInTray   bool                  `json:"startInTray"`
-	LanHint       string                `json:"lanHint"`
-	LanPrefix     string                `json:"lanPrefix"`
-	LanAlias      string                `json:"lanAlias"`
-	AdbReady      bool                  `json:"adbReady"`
-	BackendAlive  bool                  `json:"backendAlive"`
-	Session       uibridge.SessionState `json:"session"`
-	Devices       []SavedDevice         `json:"devices"`
-	Pair          PairStatus            `json:"pair"`
+	Version              string                `json:"version"`
+	MicEnabled           bool                  `json:"micEnabled"`
+	ClipboardSync        bool                  `json:"clipboardSync"`
+	StartInTray          bool                  `json:"startInTray"`
+	AppliedMicEnabled    bool                  `json:"appliedMicEnabled"`
+	AppliedClipboardSync bool                  `json:"appliedClipboardSync"`
+	LanHint              string                `json:"lanHint"`
+	LanPrefix            string                `json:"lanPrefix"`
+	LanAlias             string                `json:"lanAlias"`
+	AdbReady             bool                  `json:"adbReady"`
+	BackendAlive         bool                  `json:"backendAlive"`
+	Session              uibridge.SessionState `json:"session"`
+	Devices              []SavedDevice         `json:"devices"`
+	Pair                 PairStatus            `json:"pair"`
 }
 
 // LogEntry 是设置页日志标签页展示的一行后台日志。
@@ -192,6 +194,10 @@ func (s *Service) baseState(cfg *config.Config) *State {
 		Session:       sess,
 		Devices:       []SavedDevice{},
 	}
+	if alive {
+		st.AppliedMicEnabled = sess.MicEnabled
+		st.AppliedClipboardSync = sess.ClipboardSync
+	}
 	if st.Session.State == "" {
 		st.Session.State = "idle"
 	}
@@ -248,6 +254,18 @@ func (s *Service) backendCommandClient() (*uibridge.Client, error) {
 		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
 	}
 	c, err := uibridge.OpenClient(s.opts.BridgePath, 1200*time.Millisecond)
+	if err != nil {
+		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
+	}
+	return c, nil
+}
+
+// backendFeatureClient 给热更新功能留出延迟初始化（抢会话锁/启动专用 ADB server）的时间。
+func (s *Service) backendFeatureClient() (*uibridge.Client, error) {
+	if strings.TrimSpace(s.opts.BridgePath) == "" {
+		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
+	}
+	c, err := uibridge.OpenClient(s.opts.BridgePath, 10*time.Second)
 	if err != nil {
 		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
 	}
@@ -430,13 +448,38 @@ func matchSavedWireless(d config.PairedDevice, dev adb.Device, info adb.DeviceIn
 	return d.Address != "" && dev.Serial == d.Address
 }
 
-// SetFeatures 保存功能开关。更改在下次启动 BorrowMic.exe 时生效。
+// SetFeatures 保存功能开关（兼容旧调用；新设置页使用 SaveFeatures 保存并热应用）。
 func (s *Service) SetFeatures(micEnabled, clipboardSync bool) error {
 	return config.Update(s.opts.ConfigPath, func(c *config.Config) error {
 		c.MicEnabled = micEnabled
 		c.ClipboardSync = clipboardSync
 		return nil
 	})
+}
+
+// SaveFeatures 原子保存三项设置；若常驻后台正在运行，则把麦克风/剪贴板开关热应用到后台。
+// 启动方式 StartInTray 只影响下次启动。后台热应用失败时配置仍已保存，并返回可读错误。
+func (s *Service) SaveFeatures(micEnabled, clipboardSync, startInTray bool) error {
+	if err := config.Update(s.opts.ConfigPath, func(c *config.Config) error {
+		c.MicEnabled = micEnabled
+		c.ClipboardSync = clipboardSync
+		c.StartInTray = startInTray
+		return nil
+	}); err != nil {
+		return err
+	}
+	alive, _ := s.backendSession()
+	if !alive {
+		return nil
+	}
+	client, err := s.backendFeatureClient()
+	if err != nil {
+		return fmt.Errorf("配置已保存，但热应用到后台失败：%w", err)
+	}
+	if err := client.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: micEnabled, ClipboardSync: clipboardSync}); err != nil {
+		return fmt.Errorf("配置已保存，但热应用到后台失败：%w", err)
+	}
+	return nil
 }
 
 // SetStartInTray 设置下次启动 BorrowMic.exe 时是否直接驻留托盘、不显示设置界面。

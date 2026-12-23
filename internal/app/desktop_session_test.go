@@ -39,6 +39,11 @@ func (d *testDesktopRuntime) stop() {
 
 func startTestDesktopRuntime(t *testing.T, m *mockRoot, cfg *config.Config, waitSec, reconnectSec int) *testDesktopRuntime {
 	t.Helper()
+	return startTestDesktopRuntimeWithOptions(t, m, cfg, waitSec, reconnectSec, nil)
+}
+
+func startTestDesktopRuntimeWithOptions(t *testing.T, m *mockRoot, cfg *config.Config, waitSec, reconnectSec int, mutate func(*cli.Options)) *testDesktopRuntime {
+	t.Helper()
 	t.Setenv("MOCK_STATE_DIR", m.stateDir)
 	if err := config.Save(filepath.Join(m.root, "config.json"), cfg); err != nil {
 		t.Fatal(err)
@@ -63,6 +68,9 @@ func startTestDesktopRuntime(t *testing.T, m *mockRoot, cfg *config.Config, wait
 	opts.ReconnectSec = reconnectSec
 	opts.NoSwitchDefault = true
 	opts.NoClipboard = true
+	if mutate != nil {
+		mutate(&opts)
+	}
 	loaded := config.Load(paths.Config, nil)
 	mgr := newDesktopSessionManager(&opts, paths, loaded, save, con)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -361,6 +369,218 @@ func TestDesktopSessionCancelDuringReconnectWaitMock(t *testing.T) {
 	}
 	if scrcpyCallCount(m) != 1 {
 		t.Fatalf("取消重连后不应启动新 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+}
+
+func TestDesktopSessionHotFeaturesLazyInitAndAutoReconnectMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.MicEnabled = false
+	cfg.ClipboardSync = false
+	cfg.LastWirelessAddress = "192.168.50.2:40001"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-A", Name: "手机A", Model: "MockPhone 2206123SC", Address: "192.168.50.2:40001",
+	}}
+	m.write(t, "devices.txt", "192.168.50.2:40001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40001=SN-A\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\nsleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	idle := waitDesktopState(t, rt.mgr, 3*time.Second, "两项功能关闭时 idle", func(st uibridge.SessionState) bool {
+		return st.State == "idle" && strings.Contains(st.Message, "所有功能均已关闭")
+	})
+	if idle.MicEnabled || idle.ClipboardSync {
+		t.Fatalf("关闭功能时快照开关应全为 false：%+v", idle)
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Fatal("两项功能关闭启动时不应抢占 session.lock")
+	}
+	if scrcpyCallCount(m) != 0 {
+		t.Fatalf("两项功能关闭时不应启动 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: true, ClipboardSync: false}); err != nil {
+		t.Fatal(err)
+	}
+	running := waitDesktopState(t, rt.mgr, 5*time.Second, "热开启麦克风后自动连接", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	if !running.MicEnabled || running.ClipboardSync {
+		t.Fatalf("热开启后快照开关异常：%+v", running)
+	}
+	waitMockScrcpyRunning(t, m, 1)
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); err != nil {
+		t.Fatalf("首次启用后应已初始化 session.lock：%v", err)
+	}
+
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: false, ClipboardSync: false}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 4*time.Second, "热关闭全部功能后 idle", func(st uibridge.SessionState) bool {
+		return st.State == "idle" && strings.Contains(st.Message, "所有功能均已关闭")
+	})
+	m.waitFor(t, 5*time.Second, func() bool {
+		pid := mockScrcpyPID(m)
+		return pid == 0 || !win.IsProcessAlive(pid)
+	}, "热关闭后 scrcpy 退出")
+	if scrcpyCallCount(m) != 1 {
+		t.Fatalf("热关闭不应再启动 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+	if logs := m.read("adb-calls.log"); strings.Contains(logs, "\ndisconnect\n") || strings.HasPrefix(logs, "disconnect\n") {
+		t.Fatalf("热关闭全部功能不应执行用户式 adb disconnect：\n%s", logs)
+	}
+
+	// 未处于手动断开状态：重新开启功能后应复用现有在线设备自动连接。
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: true, ClipboardSync: false}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 5*time.Second, "重新开启麦克风后自动连接", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	waitMockScrcpyRunning(t, m, 2)
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Fatal("退出后应释放 session.lock")
+	}
+}
+
+func TestDesktopSessionHotFeaturesRejectAndManualDisconnectSuppressionMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.ClipboardSync = false
+	cfg.LastWirelessAddress = "192.168.50.2:40001"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-A", Name: "手机A", Model: "MockPhone 2206123SC", Address: "192.168.50.2:40001",
+	}}
+	m.write(t, "devices.txt", "192.168.50.2:40001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40001=SN-A\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\nsleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	waitDesktopState(t, rt.mgr, 5*time.Second, "自动连接 A 运行", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	pid := waitMockScrcpyRunning(t, m, 1)
+
+	// -NoClipboard 本次启动固定禁用剪贴板：热开启必须拒绝且不影响当前采音。
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: true, ClipboardSync: true}); err == nil || !strings.Contains(err.Error(), "NoClipboard") {
+		t.Fatalf("NoClipboard 下热开启剪贴板应被拒绝，err=%v", err)
+	}
+	if st := rt.mgr.Session(); st.State != "running" || !st.MicEnabled || st.ClipboardSync {
+		t.Fatalf("拒绝热更新后不应改变运行状态：%+v", st)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if !win.IsProcessAlive(pid) || scrcpyCallCount(m) != 1 {
+		t.Fatalf("拒绝热更新不应重启 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+
+	if err := rt.mgr.RequestDisconnect(); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 3*time.Second, "手动断开", func(st uibridge.SessionState) bool { return st.State == "disconnected" })
+	m.waitFor(t, 5*time.Second, func() bool { return pid == 0 || !win.IsProcessAlive(pid) }, "断开后 scrcpy 退出")
+	m.waitFor(t, 5*time.Second, func() bool {
+		logs := m.read("adb-calls.log")
+		return strings.Contains(logs, "\ndisconnect\n") || strings.HasPrefix(logs, "disconnect\n")
+	}, "手动断开执行 adb disconnect")
+
+	// 手动“断开所有”后热切换功能：保持 disconnected，不自动连接。
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: false, ClipboardSync: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: true, ClipboardSync: false}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	st := rt.mgr.Session()
+	if st.State != "disconnected" || !st.MicEnabled || st.ClipboardSync {
+		t.Fatalf("手动断开后热更新功能不应自动连接：%+v", st)
+	}
+	if scrcpyCallCount(m) != 1 {
+		t.Fatalf("手动断开后不应因功能开关启动 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+
+	// 用户手动点击连接该设备后恢复运行，并清除手动断开抑制。
+	if err := rt.mgr.RequestConnect(uibridge.ConnectRequest{
+		DeviceID: "SN-A", DeviceName: "手机A", Connection: "wireless", Address: "192.168.50.2:40001",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 5*time.Second, "手动连接恢复运行", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	waitMockScrcpyRunning(t, m, 2)
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+}
+
+func TestDesktopSessionHotClipboardToggleKeepsScrcpyMock(t *testing.T) {
+	m := setupMockRoot(t)
+	serverPath := filepath.Join(m.root, "scrcpy", "scrcpy-server")
+	if err := os.WriteFile(serverPath, []byte("mock-scrcpy-server"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.MicEnabled = true
+	cfg.ClipboardSync = false
+	cfg.LastWirelessAddress = "192.168.50.2:40001"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-A", Name: "手机A", Model: "MockPhone 2206123SC", Address: "192.168.50.2:40001",
+	}}
+	m.write(t, "devices.txt", "192.168.50.2:40001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40001=SN-A\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\n")
+	rt := startTestDesktopRuntimeWithOptions(t, m, cfg, 1, 1, func(o *cli.Options) {
+		o.NoClipboard = false
+	})
+
+	waitDesktopState(t, rt.mgr, 5*time.Second, "仅麦克风运行", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A" && st.MicEnabled && !st.ClipboardSync
+	})
+	pid := waitMockScrcpyRunning(t, m, 1)
+
+	scrcpySessionCalls := func() int {
+		n := 0
+		for _, line := range strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n") {
+			if strings.TrimSpace(line) == "" || strings.Contains(line, "--version") {
+				continue
+			}
+			n++
+		}
+		return n
+	}
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: true, ClipboardSync: true}); err != nil {
+		t.Fatal(err)
+	}
+	st := waitDesktopState(t, rt.mgr, 2*time.Second, "热开启剪贴板", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.MicEnabled && st.ClipboardSync
+	})
+	if st.DeviceID != "SN-A" {
+		t.Fatalf("热开启剪贴板后设备变化：%+v", st)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if !win.IsProcessAlive(pid) || scrcpySessionCalls() != 1 {
+		t.Fatalf("仅切换剪贴板不应重启 scrcpy（pid=%d）：\n%s", pid, m.read("scrcpy-calls.log"))
+	}
+
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: true, ClipboardSync: false}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 2*time.Second, "热关闭剪贴板", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.MicEnabled && !st.ClipboardSync
+	})
+	time.Sleep(300 * time.Millisecond)
+	if !win.IsProcessAlive(pid) || scrcpySessionCalls() != 1 {
+		t.Fatalf("热关闭剪贴板不应重启 scrcpy（pid=%d）：\n%s", pid, m.read("scrcpy-calls.log"))
 	}
 	rt.stop()
 	if !rt.stopped {

@@ -42,6 +42,8 @@ const els = {
   chkClip: $("chk-clip"),
   chkFile: $("chk-file"),
   chkTrayOnly: $("chk-tray-only"),
+  featureSave: $("feature-save"),
+  featureStatus: $("feature-status"),
   logsSubtitle: $("logs-subtitle"),
   logsAutoScroll: $("logs-autoscroll"),
   logsClear: $("logs-clear"),
@@ -61,8 +63,11 @@ let state = null;
 let pairStatus = { state: "idle", message: "", logs: [] };
 let pairPanelOpen = false;
 let connectMode = false;
-let savingFeatures = false;
-let savingTrayOnly = false;
+let featureSaving = false;
+let featureDirty = false;
+let featureError = "";
+let featureDraft = { mic: true, clip: true, tray: false };
+let featureBaseline = { mic: true, clip: true, tray: false };
 let connectRequestBusy = false;
 let disconnectBusy = false;
 let toastTimer = 0;
@@ -170,12 +175,81 @@ function render() {
   if (!state.adbReady) {
     els.adbWarning.textContent = "未找到 scrcpy\\adb.exe，无法检测有线设备或执行配对；请确认 scrcpy 目录完整。";
   }
-  els.chkMic.checked = !!state.micEnabled;
-  els.chkClip.checked = !!state.clipboardSync;
-  els.chkTrayOnly.checked = !!state.startInTray;
+  syncFeatureDraftFromState();
+  renderFeatureControls();
   renderSession();
   renderDevices();
   renderPair();
+}
+
+function featureValuesOfState(st) {
+  return {
+    mic: !!(st && st.micEnabled),
+    clip: !!(st && st.clipboardSync),
+    tray: !!(st && st.startInTray),
+  };
+}
+
+function syncFeatureDraftFromState() {
+  if (!state || featureDirty) return;
+  const base = featureValuesOfState(state);
+  featureBaseline = { ...base };
+  featureDraft = { ...base };
+  els.chkMic.checked = base.mic;
+  els.chkClip.checked = base.clip;
+  els.chkTrayOnly.checked = base.tray;
+}
+
+function updateFeatureDirty() {
+  featureDirty =
+    featureDraft.mic !== featureBaseline.mic ||
+    featureDraft.clip !== featureBaseline.clip ||
+    featureDraft.tray !== featureBaseline.tray;
+}
+
+function featureSummary(mic, clip) {
+  return (mic ? "麦克风开启" : "麦克风关闭") + " · " + (clip ? "剪贴板同步开启" : "剪贴板同步关闭");
+}
+
+function renderFeatureControls() {
+  const disabled = featureSaving;
+  els.chkMic.disabled = disabled;
+  els.chkClip.disabled = disabled;
+  els.chkTrayOnly.disabled = disabled;
+  els.chkFile.disabled = true;
+  els.featureSave.disabled = featureSaving || !featureDirty;
+  els.featureSave.textContent = featureSaving ? "保存中…" : "保存";
+
+  let text = "";
+  let tone = "muted";
+  if (featureSaving) {
+    text = "正在保存并应用…";
+    tone = "busy";
+  } else if (featureError) {
+    text = featureError;
+    tone = "error";
+  } else if (featureDirty) {
+    text = "有未保存的更改";
+    tone = "dirty";
+  } else if (!state || !state.backendAlive) {
+    text = "已保存；后台当前未运行，下次启动 BorrowMic.exe 时按此配置生效。";
+    tone = "muted";
+  } else {
+    const saved = featureValuesOfState(state);
+    const applied = {
+      mic: !!state.appliedMicEnabled,
+      clip: !!state.appliedClipboardSync,
+    };
+    if (applied.mic !== saved.mic || applied.clip !== saved.clip) {
+      text = "配置已保存，但后台当前生效：" + featureSummary(applied.mic, applied.clip);
+      tone = "warn";
+    } else {
+      text = "后台当前生效：" + featureSummary(applied.mic, applied.clip);
+      tone = "ok";
+    }
+  }
+  els.featureStatus.textContent = text;
+  els.featureStatus.dataset.tone = tone;
 }
 
 function renderSession() {
@@ -724,38 +798,53 @@ async function onCancelPair() {
   }
 }
 
-async function onFeatureChange() {
-  if (savingFeatures || !state) return;
-  savingFeatures = true;
-  const mic = els.chkMic.checked;
-  const clip = els.chkClip.checked;
-  try {
-    await UIService.SetFeatures(mic, clip);
-    state.micEnabled = mic;
-    state.clipboardSync = clip;
-    toast("已保存，下次启动借麦时生效");
-  } catch (e) {
-    toast("保存失败：" + errText(e), true);
-    els.chkMic.checked = !!state.micEnabled;
-    els.chkClip.checked = !!state.clipboardSync;
-  } finally {
-    savingFeatures = false;
-  }
+function onFeatureDraftChange() {
+  if (featureSaving || !state) return;
+  featureDraft = {
+    mic: els.chkMic.checked,
+    clip: els.chkClip.checked,
+    tray: els.chkTrayOnly.checked,
+  };
+  featureError = "";
+  updateFeatureDirty();
+  renderFeatureControls();
 }
 
-async function onTrayOnlyChange() {
-  if (savingTrayOnly || !state) return;
-  savingTrayOnly = true;
-  const enabled = els.chkTrayOnly.checked;
+async function onSaveFeatures() {
+  if (featureSaving || !state || !featureDirty) return;
+  featureSaving = true;
+  featureError = "";
+  const mic = els.chkMic.checked;
+  const clip = els.chkClip.checked;
+  const tray = els.chkTrayOnly.checked;
+  const hadBackend = !!state.backendAlive;
+  const trayChanged = tray !== !!state.startInTray;
+  renderFeatureControls();
   try {
-    await UIService.SetStartInTray(enabled);
-    state.startInTray = enabled;
-    toast("已保存，下次启动借麦时生效");
+    await UIService.SaveFeatures(mic, clip, tray);
+    featureDraft = { mic, clip, tray };
+    featureBaseline = { mic, clip, tray };
+    state.micEnabled = mic;
+    state.clipboardSync = clip;
+    state.startInTray = tray;
+    if (hadBackend) {
+      state.appliedMicEnabled = mic;
+      state.appliedClipboardSync = clip;
+    }
+    featureDirty = false;
+    let msg = hadBackend ? "功能设置已保存并生效" : "已保存，下次启动借麦时生效";
+    if (hadBackend && trayChanged) msg += "（启动方式下次启动生效）";
+    toast(msg);
+    setTimeout(() => refreshState(true), 120);
   } catch (e) {
-    toast("保存失败：" + errText(e), true);
-    els.chkTrayOnly.checked = !!state.startInTray;
+    const text = errText(e);
+    featureError = text.includes("配置已保存") ? text : "保存失败：" + text;
+    toast(featureError, true);
+    // 配置可能已落盘但后台热应用失败：刷新后台实际生效字段，但不覆盖当前草稿。
+    setTimeout(() => refreshState(true), 120);
   } finally {
-    savingTrayOnly = false;
+    featureSaving = false;
+    renderFeatureControls();
   }
 }
 
@@ -794,9 +883,10 @@ els.pairForm.addEventListener("submit", onStartPair);
 els.connectForm.addEventListener("submit", onConnectDevice);
 els.pairCancel.addEventListener("click", onCancelPair);
 els.connectCancel.addEventListener("click", onCancelPair);
-els.chkMic.addEventListener("change", onFeatureChange);
-els.chkClip.addEventListener("change", onFeatureChange);
-els.chkTrayOnly.addEventListener("change", onTrayOnlyChange);
+els.chkMic.addEventListener("change", onFeatureDraftChange);
+els.chkClip.addEventListener("change", onFeatureDraftChange);
+els.chkTrayOnly.addEventListener("change", onFeatureDraftChange);
+els.featureSave.addEventListener("click", onSaveFeatures);
 els.refreshBtn.addEventListener("click", async () => {
   await refreshState();
   toast("已刷新");

@@ -31,13 +31,21 @@ type Entry struct {
 
 // SessionState 是后台当前单活动会话的快照。
 type SessionState struct {
-	State      string `json:"state"` // idle | connecting | running | reconnecting | disconnected
-	DeviceID   string `json:"deviceId"`
-	DeviceName string `json:"deviceName"`
-	Connection string `json:"connection"` // wireless | usb
-	Serial     string `json:"serial"`
-	Address    string `json:"address"`
-	Message    string `json:"message"`
+	State         string `json:"state"` // idle | connecting | running | reconnecting | disconnected
+	DeviceID      string `json:"deviceId"`
+	DeviceName    string `json:"deviceName"`
+	Connection    string `json:"connection"` // wireless | usb
+	Serial        string `json:"serial"`
+	Address       string `json:"address"`
+	Message       string `json:"message"`
+	MicEnabled    bool   `json:"micEnabled"`
+	ClipboardSync bool   `json:"clipboardSync"`
+}
+
+// FeatureRequest 是设置页热更新后台功能开关的参数。
+type FeatureRequest struct {
+	MicEnabled    bool `json:"micEnabled"`
+	ClipboardSync bool `json:"clipboardSync"`
 }
 
 // ConnectRequest 是设置页请求后台连接指定设备的参数。
@@ -54,6 +62,7 @@ type Control interface {
 	Session() SessionState
 	RequestConnect(req ConnectRequest) error
 	RequestDisconnect() error
+	UpdateFeatures(req FeatureRequest) error
 }
 
 // ValidateConnectRequest 校验控制请求的基本字段。
@@ -246,6 +255,29 @@ func StartWithControl(path string, hub *Hub, version string, pid int, control Co
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]any{"ok": true})
 	}))
+	mux.HandleFunc("/api/features", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if control == nil {
+			writeError(w, http.StatusServiceUnavailable, "后台控制接口不可用")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+		var req FeatureRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "请求格式无效")
+			return
+		}
+		if err := control.UpdateFeatures(req); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		writeJSON(w, map[string]any{"ok": true})
+	}))
 
 	b.server = &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -404,6 +436,15 @@ func (c *Client) Connect(req ConnectRequest) error {
 // Disconnect 请求后台断开所有无线连接并停止当前会话。
 func (c *Client) Disconnect() error {
 	return c.postCommand("/api/disconnect", nil)
+}
+
+// UpdateFeatures 请求后台立即应用新的功能开关。
+func (c *Client) UpdateFeatures(req FeatureRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	return c.postCommand("/api/features", body)
 }
 
 func (c *Client) postCommand(path string, body []byte) error {

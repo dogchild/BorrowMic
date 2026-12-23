@@ -324,6 +324,20 @@ export class State {
              */
             this["startInTray"] = false;
         }
+        if (!("appliedMicEnabled" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["appliedMicEnabled"] = false;
+        }
+        if (!("appliedClipboardSync" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["appliedClipboardSync"] = false;
+        }
         if (!("lanHint" in $$source)) {
             /**
              * @member
@@ -390,18 +404,18 @@ export class State {
      * @returns {State}
      */
     static createFrom($$source = {}) {
-        const $$createField9_0 = $$createType3;
-        const $$createField10_0 = $$createType5;
-        const $$createField11_0 = $$createType6;
+        const $$createField11_0 = $$createType3;
+        const $$createField12_0 = $$createType5;
+        const $$createField13_0 = $$createType6;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("session" in $$parsedSource) {
-            $$parsedSource["session"] = $$createField9_0($$parsedSource["session"]);
+            $$parsedSource["session"] = $$createField11_0($$parsedSource["session"]);
         }
         if ("devices" in $$parsedSource) {
-            $$parsedSource["devices"] = $$createField10_0($$parsedSource["devices"]);
+            $$parsedSource["devices"] = $$createField12_0($$parsedSource["devices"]);
         }
         if ("pair" in $$parsedSource) {
-            $$parsedSource["pair"] = $$createField11_0($$parsedSource["pair"]);
+            $$parsedSource["pair"] = $$createField13_0($$parsedSource["pair"]);
         }
         return new State(/** @type {Partial<State>} */($$parsedSource));
     }

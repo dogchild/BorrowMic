@@ -31,8 +31,11 @@ const (
 )
 
 type sessionCommand struct {
-	kind string // connect | disconnect
-	req  uibridge.ConnectRequest
+	kind  string // connect | disconnect | features
+	req   uibridge.ConnectRequest
+	mic   bool
+	clip  bool
+	reply chan error
 }
 
 type sessionEvent struct {
@@ -43,10 +46,17 @@ type sessionEvent struct {
 
 type sessionJob struct {
 	gen                 uint64
-	kind                string // auto | connect | disconnect
+	kind                string // auto | connect | resume | disconnect
+	micEnabled          bool
+	clipCtl             *clipboardControl
 	cancel              context.CancelFunc
 	canceled            bool
 	disconnectOnCleanup atomic.Bool
+}
+
+type pendingJob struct {
+	kind string // auto | connect | resume
+	req  *uibridge.ConnectRequest
 }
 
 // desktopSessionManager 是桌面后台的唯一会话执行器：
@@ -57,15 +67,15 @@ type desktopSessionManager struct {
 	con   *console.Console
 	save  saveRuntimeFunc
 
+	noClipboard bool
+
+	mu          sync.RWMutex
 	micEnabled  bool
 	clipEnabled bool
-	noFeatures  bool
-
-	mu       sync.RWMutex
-	snapshot uibridge.SessionState
-	fatalErr error
-	started  bool
-	runCtx   context.Context
+	snapshot    uibridge.SessionState
+	fatalErr    error
+	started     bool
+	runCtx      context.Context
 
 	cmdCh   chan sessionCommand
 	eventCh chan sessionEvent
@@ -81,9 +91,9 @@ func newDesktopSessionManager(opts *cli.Options, paths Paths, cfg *config.Config
 		opts:        opts,
 		con:         con,
 		save:        save,
+		noClipboard: opts.NoClipboard,
 		micEnabled:  mic,
 		clipEnabled: clip,
-		noFeatures:  !mic && !clip,
 		snapshot:    uibridge.SessionState{State: sessionIdle},
 		cmdCh:       make(chan sessionCommand, 16),
 		eventCh:     make(chan sessionEvent, 32),
@@ -100,7 +110,34 @@ func normalizeSessionState(st uibridge.SessionState) uibridge.SessionState {
 func (m *desktopSessionManager) Session() uibridge.SessionState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return normalizeSessionState(m.snapshot)
+	st := normalizeSessionState(m.snapshot)
+	st.MicEnabled = m.micEnabled
+	st.ClipboardSync = m.clipEnabled
+	return st
+}
+
+func (m *desktopSessionManager) features() (bool, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.micEnabled, m.clipEnabled
+}
+
+func (m *desktopSessionManager) setRuntimeFeatures(mic, clip bool) {
+	m.mu.Lock()
+	m.micEnabled = mic
+	m.clipEnabled = clip
+	m.mu.Unlock()
+}
+
+func onOffText(enabled bool) string {
+	if enabled {
+		return "开启"
+	}
+	return "关闭"
+}
+
+func allFeaturesOffMessage() string {
+	return "所有功能均已关闭（麦克风、剪贴板同步）。在功能设置中开启至少一项并保存后将自动连接。"
 }
 
 func (m *desktopSessionManager) setSnapshot(st uibridge.SessionState) {
@@ -132,7 +169,7 @@ func (m *desktopSessionManager) RequestConnect(req uibridge.ConnectRequest) erro
 		req.Serial = req.Address
 	}
 	m.mu.RLock()
-	started, fatal, noFeatures := m.started, m.fatalErr, m.noFeatures
+	started, fatal, micEnabled, clipEnabled := m.started, m.fatalErr, m.micEnabled, m.clipEnabled
 	m.mu.RUnlock()
 	if fatal != nil {
 		return fmt.Errorf("后台启动失败：%v", fatal)
@@ -140,8 +177,8 @@ func (m *desktopSessionManager) RequestConnect(req uibridge.ConnectRequest) erro
 	if !started {
 		return errors.New("后台会话尚未就绪，请稍候重试")
 	}
-	if noFeatures {
-		return errors.New("麦克风与剪贴板同步均已关闭，请先在功能设置中开启并重启借麦")
+	if !micEnabled && !clipEnabled {
+		return errors.New("麦克风与剪贴板同步均已关闭，请先在功能设置中开启至少一项并保存")
 	}
 	select {
 	case m.cmdCh <- sessionCommand{kind: "connect", req: req}:
@@ -153,7 +190,7 @@ func (m *desktopSessionManager) RequestConnect(req uibridge.ConnectRequest) erro
 
 func (m *desktopSessionManager) RequestDisconnect() error {
 	m.mu.RLock()
-	started, fatal, noFeatures := m.started, m.fatalErr, m.noFeatures
+	started, fatal, micEnabled, clipEnabled := m.started, m.fatalErr, m.micEnabled, m.clipEnabled
 	m.mu.RUnlock()
 	if fatal != nil {
 		return fmt.Errorf("后台启动失败：%v", fatal)
@@ -161,7 +198,7 @@ func (m *desktopSessionManager) RequestDisconnect() error {
 	if !started {
 		return errors.New("后台会话尚未就绪，请稍候重试")
 	}
-	if noFeatures {
+	if !micEnabled && !clipEnabled {
 		return errors.New("麦克风与剪贴板同步均已关闭")
 	}
 	select {
@@ -169,6 +206,39 @@ func (m *desktopSessionManager) RequestDisconnect() error {
 		return nil
 	default:
 		return errors.New("后台命令较多，请稍后重试")
+	}
+}
+
+// UpdateFeatures 请求后台热更新功能开关（由日志桥控制接口调用，等待主循环确认）。
+func (m *desktopSessionManager) UpdateFeatures(req uibridge.FeatureRequest) error {
+	m.mu.RLock()
+	started, fatal, runCtx, noClipboard := m.started, m.fatalErr, m.runCtx, m.noClipboard
+	m.mu.RUnlock()
+	if fatal != nil {
+		return fmt.Errorf("后台启动失败：%v", fatal)
+	}
+	if !started {
+		return errors.New("后台会话尚未就绪，请稍候重试")
+	}
+	if req.ClipboardSync && noClipboard {
+		return errors.New("本次启动指定了 -NoClipboard，无法热开启剪贴板同步；请去掉该参数并重启借麦")
+	}
+	reply := make(chan error, 1)
+	select {
+	case m.cmdCh <- sessionCommand{kind: "features", mic: req.MicEnabled, clip: req.ClipboardSync, reply: reply}:
+	default:
+		return errors.New("后台命令较多，请稍后重试")
+	}
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-time.After(8 * time.Second):
+		return errors.New("后台更新功能超时，请稍后重试")
+	case <-runCtx.Done():
+		return errors.New("后台正在退出")
 	}
 }
 
@@ -296,6 +366,38 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// resumeRequestFromState 在热切换功能时尽量沿用当前会话的设备，避免重新配对或误切到其他设备。
+func resumeRequestFromState(st uibridge.SessionState) *uibridge.ConnectRequest {
+	id := strings.TrimSpace(st.DeviceID)
+	name := strings.TrimSpace(st.DeviceName)
+	conn := strings.ToLower(strings.TrimSpace(st.Connection))
+	serial := strings.TrimSpace(st.Serial)
+	addr := strings.TrimSpace(st.Address)
+	switch conn {
+	case "usb":
+		if serial == "" {
+			serial = addr
+		}
+		if serial == "" {
+			return nil
+		}
+		if addr == "" {
+			addr = serial
+		}
+		return &uibridge.ConnectRequest{DeviceID: id, DeviceName: name, Connection: "usb", Serial: serial, Address: addr}
+	case "wireless", "":
+		if addr == "" && adb.IsIPPortSerial(serial) {
+			addr = serial
+		}
+		if id == "" && addr == "" {
+			return nil
+		}
+		return &uibridge.ConnectRequest{DeviceID: id, DeviceName: name, Connection: "wireless", Address: addr}
+	default:
+		return nil
+	}
+}
+
 func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 	m.mu.Lock()
 	m.runCtx = ctx
@@ -307,89 +409,107 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 		m.mu.Unlock()
 	}()
 
-	if m.noFeatures {
-		msg := "所有功能均已关闭（麦克风、剪贴板同步）。请在功能设置中开启至少一项，然后退出并重新启动借麦。"
-		m.setSnapshot(uibridge.SessionState{State: sessionIdle, Message: msg})
-		m.con.Info(msg)
-		<-ctx.Done()
-		return
-	}
-
-	fatalWait := func() {
-		if m.fatalErr != nil {
-			<-ctx.Done()
-		}
-	}
-
-	if _, err := os.Stat(m.paths.Adb); err != nil {
-		m.failFatal("缺少 " + m.paths.Adb)
-		fatalWait()
-		return
-	}
-	if m.micEnabled {
-		if _, err := os.Stat(m.paths.Scrcpy); err != nil {
-			m.failFatal("缺少 " + m.paths.Scrcpy)
-			fatalWait()
-			return
-		}
-	}
-	if !m.micEnabled && m.clipEnabled {
-		serverPath := clipboardServerPath(m.paths)
-		if _, err := os.Stat(serverPath); err != nil {
-			m.failFatal("缺少 " + serverPath)
-			fatalWait()
-			return
-		}
-	}
-
-	lock, err := session.EnterLock(m.paths.Lock)
-	if err != nil {
-		m.failFatal(err.Error())
-		fatalWait()
-		return
-	}
-	defer session.Release(lock)
-
-	stopStaleScrcpyProcesses(m.paths, m.con)
-	if _, err := os.Stat(m.paths.AudioState); err == nil {
-		m.con.Warn("检测到上次异常退出留下的音频设备备份，先恢复默认设备……")
-		if _, err := audio.RestoreAudioDefaults(m.paths.AudioState, true, m.con); err != nil {
-			m.failFatal(err.Error())
-			fatalWait()
-			return
-		}
-	}
-
-	serverGuard := &adbServerJob{}
-	if guard, jobErr := newAdbServerJob(); jobErr != nil {
-		m.con.Warn("无法创建 ADB 服务退出清理 Job（" + jobErr.Error() + "）；正常退出时会显式结束专用 ADB 服务，但强关时可能无法自动结束。")
-	} else {
-		serverGuard = guard
-	}
-	defer serverGuard.close()
-
-	m.con.Title("借麦后台：会话管理")
-	ready, restarted := serverGuard.start(m.paths, m.con)
-	if ready && restarted && serverGuard.protected() {
-		m.con.Color(fmt.Sprintf("  已按“禁止 mDNS 自动重连”模式准备好本工具专用 ADB 服务（端口 %d）；它随本程序退出自动结束。", adb.ServerPort), console.AttrDarkGray)
-	}
+	var (
+		lock        *session.Lock
+		serverGuard *adbServerJob
+		infraReady  bool
+	)
 	defer func() {
+		if !infraReady {
+			return
+		}
 		// 兜底：若会话清理未能恢复默认录音，退出前再尝试一次；仍失败则保留备份供手动恢复。
 		if _, err := os.Stat(m.paths.AudioState); err == nil {
 			if _, err := audio.RestoreAudioDefaults(m.paths.AudioState, false, m.con); err != nil {
 				m.con.Bad(err.Error())
 			}
 		}
+		if serverGuard != nil {
+			serverGuard.close()
+		}
+		if lock != nil {
+			session.Release(lock)
+		}
 	}()
 
+	ensureInfra := func() error {
+		if infraReady {
+			return nil
+		}
+		if _, err := os.Stat(m.paths.Adb); err != nil {
+			msg := "缺少 " + m.paths.Adb
+			m.failFatal(msg)
+			return errors.New(msg)
+		}
+		entered, err := session.EnterLock(m.paths.Lock)
+		if err != nil {
+			m.failFatal(err.Error())
+			return err
+		}
+		lock = entered
+		infraReady = true
+
+		stopStaleScrcpyProcesses(m.paths, m.con)
+		if _, err := os.Stat(m.paths.AudioState); err == nil {
+			m.con.Warn("检测到上次异常退出留下的音频设备备份，先恢复默认设备……")
+			if _, err := audio.RestoreAudioDefaults(m.paths.AudioState, true, m.con); err != nil {
+				m.failFatal(err.Error())
+				return err
+			}
+		}
+
+		guard := &adbServerJob{}
+		if jobGuard, jobErr := newAdbServerJob(); jobErr != nil {
+			m.con.Warn("无法创建 ADB 服务退出清理 Job（" + jobErr.Error() + "）；正常退出时会显式结束专用 ADB 服务，但强关时可能无法自动结束。")
+		} else {
+			guard = jobGuard
+		}
+		serverGuard = guard
+
+		m.con.Title("借麦后台：会话管理")
+		ready, restarted := guard.start(m.paths, m.con)
+		if ready && restarted && guard.protected() {
+			m.con.Color(fmt.Sprintf("  已按“禁止 mDNS 自动重连”模式准备好本工具专用 ADB 服务（端口 %d）；它随本程序退出自动结束。", adb.ServerPort), console.AttrDarkGray)
+		}
+		return nil
+	}
+
+	mic0, clip0 := m.features()
+	if mic0 || clip0 {
+		if err := ensureInfra(); err != nil {
+			<-ctx.Done()
+			return
+		}
+	} else {
+		msg := allFeaturesOffMessage()
+		m.setSnapshot(uibridge.SessionState{State: sessionIdle, Message: msg})
+		m.con.Info(msg)
+	}
+
 	var current *sessionJob
-	var pending *uibridge.ConnectRequest
+	var pending *pendingJob
+	manualDisconnected := false
+
+	cancelCurrent := func(disconnect bool) {
+		if current == nil {
+			return
+		}
+		current.canceled = true
+		if disconnect {
+			current.disconnectOnCleanup.Store(true)
+		}
+		current.cancel()
+	}
 
 	startJob := func(kind string, req *uibridge.ConnectRequest) {
+		mic, clip := m.features()
 		m.nextGen++
 		gen := m.nextGen
 		jobCtx, cancel := context.WithCancel(ctx)
-		job := &sessionJob{gen: gen, kind: kind, cancel: cancel}
+		job := &sessionJob{gen: gen, kind: kind, micEnabled: mic, cancel: cancel}
+		if mic && kind != "disconnect" {
+			job.clipCtl = newClipboardControl(m.con, m.paths, clip)
+		}
 		current = job
 		m.wg.Add(1)
 		go func() {
@@ -404,14 +524,94 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 		}()
 	}
 
-	m.setSnapshot(uibridge.SessionState{State: sessionConnecting, Message: "正在寻找可用设备…"})
-	startJob("auto", nil)
+	handleFeatures := func(mic, clip bool) error {
+		oldMic, oldClip := m.features()
+		if mic == oldMic && clip == oldClip {
+			return nil
+		}
+		if mic && !oldMic {
+			if _, err := os.Stat(m.paths.Scrcpy); err != nil {
+				return fmt.Errorf("缺少 %s，无法开启麦克风", m.paths.Scrcpy)
+			}
+			cfg := m.loadLatestConfig()
+			if audio.FindVirtualPair(cfg.VirtualPair) == nil {
+				return errors.New(audio.VirtualPairMissingMessage)
+			}
+		}
+		if clip {
+			serverPath := clipboardServerPath(m.paths)
+			if _, err := os.Stat(serverPath); err != nil {
+				return fmt.Errorf("缺少 %s，无法开启剪贴板同步", serverPath)
+			}
+		}
+		if (mic || clip) && !infraReady {
+			if err := ensureInfra(); err != nil {
+				return err
+			}
+		}
+
+		m.setRuntimeFeatures(mic, clip)
+		m.con.Info(fmt.Sprintf("功能开关已更新：麦克风%s，剪贴板同步%s。", onOffText(mic), onOffText(clip)))
+
+		setAllOffState := func() {
+			m.setSnapshot(uibridge.SessionState{State: sessionIdle, Message: allFeaturesOffMessage()})
+		}
+		if manualDisconnected {
+			return nil
+		}
+		if current != nil {
+			if current.kind == "disconnect" {
+				return nil
+			}
+			if current.canceled {
+				if !mic && !clip {
+					pending = nil
+					setAllOffState()
+				}
+				return nil
+			}
+			if !mic && !clip {
+				pending = nil
+				setAllOffState()
+				cancelCurrent(false)
+				return nil
+			}
+			if mic && current.micEnabled {
+				if current.clipCtl != nil {
+					current.clipCtl.setDesired(clip)
+				}
+				return nil
+			}
+			target := resumeRequestFromState(m.Session())
+			cancelCurrent(false)
+			if target != nil {
+				pending = &pendingJob{kind: "resume", req: target}
+			} else {
+				pending = &pendingJob{kind: "auto"}
+			}
+			return nil
+		}
+		if !mic && !clip {
+			pending = nil
+			setAllOffState()
+			return nil
+		}
+		m.setSnapshot(uibridge.SessionState{State: sessionConnecting, Message: "正在寻找可用设备…"})
+		startJob("auto", nil)
+		return nil
+	}
+
+	if mic0 || clip0 {
+		m.setSnapshot(uibridge.SessionState{State: sessionConnecting, Message: "正在寻找可用设备…"})
+		startJob("auto", nil)
+	}
 
 	for {
 		select {
 		case cmd := <-m.cmdCh:
 			switch cmd.kind {
 			case "connect":
+				manualDisconnected = false
 				r := cmd.req
 				if r.DeviceName == "" {
 					r.DeviceName = requestDisplayName(&r)
@@ -425,18 +625,17 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 					Address:    r.Address,
 					Message:    "正在连接：" + requestDisplayName(&r),
 				})
-				pending = &r
+				pending = &pendingJob{kind: "connect", req: &r}
 				if current != nil {
-					current.canceled = true
-					current.disconnectOnCleanup.Store(true)
-					current.cancel()
+					cancelCurrent(true)
 				} else {
-					p := *pending
+					p := pending
 					pending = nil
-					startJob("connect", &p)
+					startJob(p.kind, p.req)
 				}
 			case "disconnect":
 				prev := m.Session()
+				manualDisconnected = true
 				m.con.Info("正在断开所有连接……")
 				m.setSnapshot(uibridge.SessionState{
 					State:      sessionDisconnected,
@@ -449,11 +648,14 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 				})
 				pending = nil
 				if current != nil {
-					current.canceled = true
-					current.disconnectOnCleanup.Store(true)
-					current.cancel()
+					cancelCurrent(true)
 				} else {
 					startJob("disconnect", nil)
+				}
+			case "features":
+				err := handleFeatures(cmd.mic, cmd.clip)
+				if cmd.reply != nil {
+					cmd.reply <- err
 				}
 			}
 		case ev := <-m.eventCh:
@@ -472,9 +674,9 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 				}
 				current = nil
 				if pending != nil {
-					p := *pending
+					p := pending
 					pending = nil
-					startJob("connect", &p)
+					startJob(p.kind, p.req)
 				}
 			}
 		case <-ctx.Done():
@@ -504,14 +706,14 @@ func (m *desktopSessionManager) runJob(ctx context.Context, job *sessionJob, req
 	}
 
 	manual := job.kind == "connect"
+	resume := job.kind == "resume"
 	var (
-		cr            *clipboardRunner
 		audioSwitched bool
 		hadTarget     bool
 	)
 	defer func() {
-		if cr != nil {
-			cr.stop()
+		if job.clipCtl != nil {
+			job.clipCtl.stop()
 		}
 		if audioSwitched {
 			if _, err := audio.RestoreAudioDefaults(m.paths.AudioState, false, m.con); err != nil {
@@ -542,19 +744,30 @@ func (m *desktopSessionManager) runJob(ctx context.Context, job *sessionJob, req
 		info          adb.DeviceInfo
 		connectedAddr string
 	)
-	if manual {
+	if manual || resume {
+		if req == nil {
+			return failIdle("缺少当前设备信息，无法恢复连接。")
+		}
 		targetName := requestDisplayName(req)
-		m.con.Info(fmt.Sprintf("正在断开所有无线连接并连接：%s……", targetName))
-		if err := adb.DisconnectAll(ctx, m.paths.Adb); err != nil {
-			if ctx.Err() != nil {
-				return canceledState()
+		if manual {
+			m.con.Info(fmt.Sprintf("正在断开所有无线连接并连接：%s……", targetName))
+			if err := adb.DisconnectAll(ctx, m.paths.Adb); err != nil {
+				if ctx.Err() != nil {
+					return canceledState()
+				}
+				m.con.Warn("清理旧无线连接失败（继续尝试连接目标）：" + err.Error())
 			}
-			m.con.Warn("清理旧无线连接失败（继续尝试连接目标）：" + err.Error())
+		} else {
+			m.con.Info(fmt.Sprintf("正在按新功能设置恢复当前设备：%s……", targetName))
 		}
 		switch req.Connection {
 		case "wireless":
 			latest := m.loadLatestConfig()
 			rec, ok := findSavedWireless(latest, req.DeviceID, req.Address)
+			if !ok && resume {
+				rec = config.PairedDevice{ID: req.DeviceID, Name: req.DeviceName, Address: req.Address}
+				ok = rec.ID != "" || rec.Address != ""
+			}
 			if !ok {
 				return failIdle("未找到已保存的无线设备，请刷新连接页后重试。")
 			}
@@ -624,7 +837,7 @@ func (m *desktopSessionManager) runJob(ctx context.Context, job *sessionJob, req
 		return failIdle("保存已连接设备信息失败：" + err.Error())
 	}
 	if info.SDK < 30 || info.SDK == 0 {
-		if m.micEnabled {
+		if job.micEnabled {
 			return failIdle(fmt.Sprintf("手机 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
 		}
 		return failIdle(fmt.Sprintf("手机 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
@@ -635,7 +848,7 @@ func (m *desktopSessionManager) runJob(ctx context.Context, job *sessionJob, req
 
 	var virtualPair *audio.Pair
 	routeID := ""
-	if m.micEnabled {
+	if job.micEnabled {
 		latest := m.loadLatestConfig()
 		virtualPair = audio.FindVirtualPair(latest.VirtualPair)
 		if virtualPair == nil {
@@ -654,18 +867,16 @@ func (m *desktopSessionManager) runJob(ctx context.Context, job *sessionJob, req
 		}
 	}
 
+	clipDesired := job.clipCtl != nil && job.clipCtl.isDesired()
 	clipNote := "  剪贴板同步：随会话自动启动（仅在手机亮屏并解锁时双向同步）。"
-	if !m.clipEnabled {
+	if !clipDesired {
 		clipNote = "  剪贴板同步未启用（功能设置关闭或指定了 -NoClipboard）。"
 	}
-	if m.micEnabled {
-		if m.clipEnabled {
+	if job.micEnabled {
+		if clipDesired {
 			m.con.Color(clipNote, console.AttrDarkGray)
 		}
-		cr = &clipboardRunner{con: m.con, paths: m.paths, enabled: m.clipEnabled}
-		if m.clipEnabled {
-			cr.start(ctx, device.Serial)
-		}
+		job.clipCtl.attach(ctx, device.Serial)
 	} else {
 		m.con.Plain("  剪贴板同步运行中：仅在手机亮屏并解锁时双向同步。点击“断开所有”或右键托盘退出可停止。")
 		m.con.Plain("")
@@ -674,8 +885,8 @@ func (m *desktopSessionManager) runJob(ctx context.Context, job *sessionJob, req
 	runningState := connectedSnapshot(sessionRunning, device, info, connectedAddr, req, "")
 	m.emitState(job.gen, runningState)
 
-	if m.micEnabled {
-		return m.runScrcpySession(ctx, job.gen, device, info, connectedAddr, req, routeID, cr, serverGuard, virtualPair)
+	if job.micEnabled {
+		return m.runScrcpySession(ctx, job.gen, device, info, connectedAddr, req, routeID, job.clipCtl, serverGuard, virtualPair)
 	}
 	return m.runClipboardSession(ctx, job.gen, device, info, connectedAddr, req, serverGuard)
 }
@@ -688,7 +899,7 @@ func (m *desktopSessionManager) runScrcpySession(
 	connectedAddr string,
 	req *uibridge.ConnectRequest,
 	routeID string,
-	cr *clipboardRunner,
+	clipCtl *clipboardControl,
 	serverGuard *adbServerJob,
 	virtualPair *audio.Pair,
 ) uibridge.SessionState {
@@ -725,8 +936,8 @@ func (m *desktopSessionManager) runScrcpySession(
 			return uibridge.SessionState{State: sessionIdle, Message: "已停止"}
 		}
 		if code == 2 && m.opts.ReconnectSec > 0 {
-			if cr != nil {
-				cr.stop()
+			if clipCtl != nil {
+				clipCtl.detach()
 			}
 			m.con.Warn("与手机的连接已断开（scrcpy 退出码 2）。")
 			m.con.Plain("  小米 HyperOS 等系统在锁屏 / 解锁时会重启 adbd，ADB 会短暂断开一下；不是麦克风异常。")
@@ -759,8 +970,8 @@ func (m *desktopSessionManager) runScrcpySession(
 				m.con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")
 			}
 			m.con.Ok(fmt.Sprintf("设备已重新连接：%s，继续采音。", device.Serial))
-			if cr != nil && cr.enabled {
-				cr.start(ctx, device.Serial)
+			if clipCtl != nil {
+				clipCtl.attach(ctx, device.Serial)
 			}
 			m.emitState(gen, connectedSnapshot(sessionRunning, device, info, connectedAddr, req, ""))
 			continue

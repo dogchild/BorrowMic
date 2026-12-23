@@ -1,12 +1,16 @@
 package uibridge
 
 import (
+	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+var errTestControl = errors.New("测试：后台拒绝热更新")
 
 func TestHubRingBuffer(t *testing.T) {
 	h := NewHub(3)
@@ -71,6 +75,8 @@ type fakeControl struct {
 	connectCalls []ConnectRequest
 	disconnect   int
 	connectErr   error
+	featureCalls []FeatureRequest
+	featureErr   error
 }
 
 func (f *fakeControl) Session() SessionState {
@@ -93,6 +99,18 @@ func (f *fakeControl) RequestDisconnect() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.disconnect++
+	return nil
+}
+
+func (f *fakeControl) UpdateFeatures(req FeatureRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.featureErr != nil {
+		return f.featureErr
+	}
+	f.featureCalls = append(f.featureCalls, req)
+	f.state.MicEnabled = req.MicEnabled
+	f.state.ClipboardSync = req.ClipboardSync
 	return nil
 }
 
@@ -131,6 +149,22 @@ func TestBridgeControlEndpoints(t *testing.T) {
 		t.Fatalf("disconnect=%d", ctrl.disconnect)
 	}
 	ctrl.mu.Unlock()
+	if err := client.UpdateFeatures(FeatureRequest{MicEnabled: true, ClipboardSync: false}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if len(ctrl.featureCalls) != 1 || !ctrl.featureCalls[0].MicEnabled || ctrl.featureCalls[0].ClipboardSync {
+		t.Fatalf("featureCalls=%+v", ctrl.featureCalls)
+	}
+	ctrl.featureErr = errTestControl
+	ctrl.mu.Unlock()
+	if err := client.UpdateFeatures(FeatureRequest{MicEnabled: false, ClipboardSync: true}); err == nil {
+		t.Fatal("后台拒绝热更新时应返回错误")
+	}
+	st, err = client.Session()
+	if err != nil || !st.MicEnabled || st.ClipboardSync {
+		t.Fatalf("Session after UpdateFeatures=%+v err=%v", st, err)
+	}
 	// 控制接口只接受 POST，GET 返回 405。
 	req, _ := http.NewRequest(http.MethodGet, client.base+"/api/connect", nil)
 	req.Header.Set("X-BorrowMic-Token", client.token)
@@ -141,6 +175,37 @@ func TestBridgeControlEndpoints(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("GET /api/connect status=%d want 405", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodGet, client.base+"/api/features", nil)
+	req.Header.Set("X-BorrowMic-Token", client.token)
+	resp, err = client.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/features status=%d want 405", resp.StatusCode)
+	}
+	// 非法 JSON 返回 400。
+	req, _ = http.NewRequest(http.MethodPost, client.base+"/api/features", strings.NewReader("{"))
+	req.Header.Set("X-BorrowMic-Token", client.token)
+	resp, err = client.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /api/features bad json status=%d want 400", resp.StatusCode)
+	}
+	// 缺少 token 返回 401。
+	req, _ = http.NewRequest(http.MethodPost, client.base+"/api/features", strings.NewReader(`{"micEnabled":true}`))
+	resp, err = client.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("POST /api/features no token status=%d want 401", resp.StatusCode)
 	}
 }
 
@@ -161,6 +226,9 @@ func TestBridgeSessionWithoutControl(t *testing.T) {
 	}
 	if err := client.Disconnect(); err == nil {
 		t.Fatal("未提供控制接口时应返回错误")
+	}
+	if err := client.UpdateFeatures(FeatureRequest{MicEnabled: true}); err == nil {
+		t.Fatal("未提供控制接口时 UpdateFeatures 应返回错误")
 	}
 }
 

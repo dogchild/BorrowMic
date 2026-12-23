@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -476,6 +477,8 @@ type testUIControl struct {
 	session     uibridge.SessionState
 	connectReqs []uibridge.ConnectRequest
 	disconnects int
+	featureReqs []uibridge.FeatureRequest
+	featureErr  error
 }
 
 func (c *testUIControl) Session() uibridge.SessionState {
@@ -495,6 +498,18 @@ func (c *testUIControl) RequestDisconnect() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.disconnects++
+	return nil
+}
+
+func (c *testUIControl) UpdateFeatures(req uibridge.FeatureRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.featureErr != nil {
+		return c.featureErr
+	}
+	c.featureReqs = append(c.featureReqs, req)
+	c.session.MicEnabled = req.MicEnabled
+	c.session.ClipboardSync = req.ClipboardSync
 	return nil
 }
 
@@ -580,5 +595,83 @@ func TestSessionControlMarksActiveAndProtectsDelete(t *testing.T) {
 	}
 	if len(st.Devices) != 0 || st.Session.State != "disconnected" {
 		t.Fatalf("删除后 state=%+v", st)
+	}
+}
+
+func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	bridgePath := filepath.Join(dir, "bin", "ui-bridge.json")
+	cfg := config.Default()
+	cfg.MicEnabled = true
+	cfg.ClipboardSync = true
+	cfg.StartInTray = false
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &testUIControl{session: uibridge.SessionState{State: "running", MicEnabled: true, ClipboardSync: true}}
+	br, err := uibridge.StartWithControl(bridgePath, uibridge.NewHub(20), "test", os.Getpid(), ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+	svc := New(Options{
+		Root:       dir,
+		AdbPath:    filepath.Join(dir, "scrcpy", "adb.exe"),
+		ConfigPath: cfgPath,
+		LockPath:   filepath.Join(dir, "bin", "session.lock"),
+		BridgePath: bridgePath,
+		Version:    "test",
+	})
+	t.Cleanup(svc.Shutdown)
+
+	if err := svc.SaveFeatures(false, true, true); err != nil {
+		t.Fatal(err)
+	}
+	saved := config.Load(cfgPath, nil)
+	if saved.MicEnabled || !saved.ClipboardSync || !saved.StartInTray {
+		t.Fatalf("配置未完整保存：%+v", saved)
+	}
+	ctrl.mu.Lock()
+	if len(ctrl.featureReqs) != 1 || ctrl.featureReqs[0].MicEnabled || !ctrl.featureReqs[0].ClipboardSync {
+		t.Fatalf("featureReqs=%+v", ctrl.featureReqs)
+	}
+	ctrl.mu.Unlock()
+	st, err := svc.GetSavedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.AppliedClipboardSync || st.AppliedMicEnabled {
+		t.Fatalf("Applied 字段未反映后台运行状态：%+v", st)
+	}
+
+	// 后台热应用失败：配置仍保存，但返回包含“配置已保存”的明确错误。
+	ctrl.mu.Lock()
+	ctrl.featureErr = errors.New("缺少 scrcpy-server")
+	ctrl.mu.Unlock()
+	err = svc.SaveFeatures(true, false, false)
+	if err == nil || !strings.Contains(err.Error(), "配置已保存") || !strings.Contains(err.Error(), "缺少 scrcpy-server") {
+		t.Fatalf("热应用失败错误应明确，err=%v", err)
+	}
+	saved = config.Load(cfgPath, nil)
+	if !saved.MicEnabled || saved.ClipboardSync || saved.StartInTray {
+		t.Fatalf("热应用失败后配置仍应保存：%+v", saved)
+	}
+
+	// 后台未运行时只保存，不报错。
+	offline := New(Options{
+		Root:       dir,
+		AdbPath:    filepath.Join(dir, "scrcpy", "adb.exe"),
+		ConfigPath: cfgPath,
+		LockPath:   filepath.Join(dir, "bin", "session.lock"),
+		BridgePath: filepath.Join(dir, "missing", "ui-bridge.json"),
+		Version:    "test",
+	})
+	t.Cleanup(offline.Shutdown)
+	if err := offline.SaveFeatures(false, false, true); err != nil {
+		t.Fatalf("后台未运行时 SaveFeatures 应只保存：%v", err)
+	}
+	if saved = config.Load(cfgPath, nil); saved.MicEnabled || saved.ClipboardSync || !saved.StartInTray {
+		t.Fatalf("后台未运行保存结果异常：%+v", saved)
 	}
 }
