@@ -9,8 +9,8 @@ BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的�
 - 手机端不安装 App、不使用浏览器或扫码页面；通过 `scrcpy\` 中的 scrcpy 便携版（含 `adb.exe`、`scrcpy-server`）临时启动服务端，以 shell 身份调用 Android `AudioRecord` 采集音频。
 - 电脑端是纯 Go 双可执行文件（Windows x64，`CGO_ENABLED=0`），无常驻辅助进程、无看门狗：`BorrowMic.exe` 为无窗口桌面后台（采音/剪贴板运行与纯 Go 系统托盘合一，不 import Wails；`-H windowsgui` 构建），`BorrowMicUI.exe` 为按需启动的 Wails v3 多 Tab 图形设置页（WebView2），关闭窗口即进程退出并释放 WebView2。
 - 默认运行 `BorrowMic.exe`（无显式 CLI 参数）进入桌面模式：单实例互斥 `Local\BorrowMicTray`（已有实例则打开设置页并退出），默认拉起设置页，`config.StartInTray=true` 或 `-Tray` 时只驻留托盘；关闭设置页后后台继续运行。正常退出唯一方式是托盘右键“退出”：先 `WM_CLOSE` 设置窗口，再取消后台任务、恢复默认录音、关闭 ADB server/Job、释放会话锁并删除日志桥文件。显式 CLI 参数（`-Status`/`-Pair`/`-Clipboard`/`-Mode` 等）保留原控制台命令行行为，不拉起设置页。
-- 设置页多 Tab：「连接」显示在线 USB/无线手机与已保存手机（连接页每 3 秒静默刷新；无线条目可设为默认/删除，当前在线 USB 条目仅展示不可删除）；「功能」含 `MicEnabled` 默认 `true`、`ClipboardSync` 默认 `true`、`StartInTray` 默认 `false`，文件互传仅置灰占位“即将推出”且不写配置；「日志」仅在切换到该 Tab 时加载并每 1.5 秒增量拉取后台日志，切走即停。两项功能都关闭时后台仍驻留托盘并记录提示。
-- 后台日志经 `internal/uibridge` 提供：内存环形缓冲（最近 2000 行）+ 仅监听 `127.0.0.1` 随机端口和随机 token 的 HTTP（`/api/ping`、`/api/logs?since=`），发现文件 `bin\ui-bridge.json`；`console.NewLogOnly` 不写控制台/标准输出，仅转发日志行。
+- 设置页多 Tab：「连接」以 `config.PairedDevices` 中的已保存无线手机为主体（显示在线/离线，在线按硬件序列号优先、地址兜底匹配，可设为默认/删除），再实时追加当前在线 USB 设备（仅展示、不落盘、不可删除，拔出即消失）；在线但未存档的无线设备不得混入列表。后台在无线连接/重连成功时自动按硬件序列号 upsert 存档（`adb.RecordWirelessConnection`），USB 不保存。连接页仅在可见且处于前台时每 5 秒静默刷新，切走/隐藏即停，并缓存 getprop 结果、跳过未变化的 DOM 重绘；「功能」含 `MicEnabled` 默认 `true`、`ClipboardSync` 默认 `true`、`StartInTray` 默认 `false`，文件互传仅置灰占位“即将推出”且不写配置；「日志」后台从启动起持续写入内存环形缓冲，仅在切换到该 Tab 时全量补齐并每 1.5 秒增量拉取，切走或隐藏即停。两项功能都关闭时后台仍驻留托盘并记录提示。
+- 后台日志经 `internal/uibridge` 提供：内存环形缓冲（最近 2000 行）+ 仅监听 `127.0.0.1` 随机端口和随机 token 的 HTTP（`/api/ping`、`/api/logs?since=`），发现文件 `bin\ui-bridge.json` 带随机 `instance` 标识，后台重启后变化，前端据此重置增量游标并重新全量拉取；`console.NewLogOnly` 不写控制台/标准输出，仅转发日志行。
 - 支持 USB 有线 ADB 和局域网无线 ADB；复用本机已有的虚拟声卡（优先 `Steam Streaming Microphone`，其次 `VB-CABLE`），不安装驱动；两者都不存在时提示用户自行安装 VB-CABLE。
 - 运行时只临时切换默认录音（Capture），不修改系统默认播放（Render）；把 `scrcpy.exe` 的输出按应用路由到虚拟输出端，退出时恢复原默认录音。
 - 可选附带手机 ↔ 电脑纯文本剪贴板同步：默认随借麦自动启动，可用 `-Clipboard` 单独运行、`-NoClipboard` 或 `config.json` 的 `ClipboardSync=false` 关闭；仅在手机亮屏并解锁时双向可用，锁屏/息屏时两个方向均不支持。
@@ -34,7 +34,7 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 | `internal/scrcpy/` | scrcpy 参数、启动、警告过滤、按应用路由轮询与退出码传递 |
 | `internal/session/` | `bin\session.lock` 原子抢锁、失效锁清理与会话识别 |
 | `internal/settings/` | 设置页后端服务（配置合并更新、已保存手机与在线状态、异步配对/连接任务、日志桥读取、退出清理临时 ADB server），不依赖 Wails |
-| `internal/uibridge/` | 后台日志环形缓冲、本机回环 HTTP 桥与发现文件读写，供设置页懒加载日志 |
+| `internal/uibridge/` | 后台日志环形缓冲、本机回环 HTTP 桥（含实例标识）与发现文件读写，供设置页按需读取后台内存日志 |
 | `internal/tray/` | 纯 Go Windows 托盘（隐藏窗口 + `Shell_NotifyIconW`）、单实例互斥量 `Local\BorrowMicTray`、按需拉起并优雅关闭设置窗口 |
 | `internal/brandicon/` | 内嵌图标资源（`icon.png`/`tray.png`/`icon.ico`） |
 | `cmd/borrowmic-ui/` | Wails v3 设置页入口、`UIService` 包装与嵌入的 `web/` 静态资源及生成的 `web/bindings/` |
@@ -54,7 +54,7 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 7. 退出时恢复默认录音并校验，关闭 ADB server Job，释放会话锁。强关时由 Windows 内核关闭两个 Job 句柄完成清理。
 8. 常规启动分支（`-Pair`/`-Probe`/`-RestoreAudio`/`-Status`/`-Tray` 之外）在检查 Probe 后调用 `ensureTray`：仅当 `BorrowMicUI.exe` 存在、未设 `BORROWMIC_NO_TRAY=1` 且托盘互斥量未占用时，以 `BorrowMic.exe -Tray` 隐藏启动托盘；Mock 测试根目录没有 UI exe，不会触发。
 
-配置写入统一走 `config.Update`（命名互斥量 `Local\BorrowMicConfig` + 原子保存），主程序只合并 `LastSerial`/`LastMode`/`LastWirelessAddress` 或 `ProbePassed`/`ProbeAt`，设置页只改功能开关或 `PairedDevices`/默认地址，CLI `-Pair` 同样只合并配对结果，避免整份覆盖丢字段。
+配置写入统一走 `config.Update`（命名互斥量 `Local\BorrowMicConfig` + 原子保存），主程序合并 `LastSerial`/`LastMode`/`LastWirelessAddress` 并在无线连接/重连成功时把设备写入 `PairedDevices` 存档（USB 不保存），设置页只改功能开关或 `PairedDevices`/默认地址，CLI `-Pair` 同样只合并配对结果，避免整份覆盖丢字段。
 
 `-Tray` 进入桌面模式且强制不自动显示设置页，与 `-Pair`/`-Probe`/`-RestoreAudio`/`-Status`/`-Clipboard`/`-NoClipboard` 等模式参数互斥。桌面模式下 `runDesktop` 先抢单实例互斥、启动日志桥与后台 runtime goroutine，再在主线程运行托盘消息循环；`tray.Run(uiExe, cleanup)` 退出时先关闭设置窗口再执行 `cleanup`（取消 runtime → 等待 `runMain`/`runClipboardOnly` 恢复音频、关闭 Job 与释放会话锁 → 删除日志桥发现文件）。`runWithConsole` 不再自动拉起 `-Tray`，`BORROWMIC_NO_TRAY` 不再参与桌面模式判断。`-Status` 必须保持只读并输出 `ClipboardSync`、`MicEnabled` 与 `PairedDevices` 数量；`-Probe` 会临时切换默认播放并恢复；`-RestoreAudio` 会清理失效锁并恢复音频。
 
@@ -80,8 +80,8 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 - 关闭设置窗口不是退出后台；不得把关闭窗口实现为退出进程。后台唯一正常退出入口是托盘右键“退出”；强杀时依赖 Job Object 结束 scrcpy/ADB server，遗留的 `bin\audio-state.json` 由下次启动的 `runMain` 恢复默认录音。
 - Wails v3.1 在 Windows 关闭最后一个窗口时直接 `PostQuitMessage`，不会触发 `OnShutdown`；`cmd/borrowmic-ui/main.go` 必须在 `wailsApp.Run()` 返回后显式调用幂等的 `svc.Shutdown()`，确保临时拉起的 15037 ADB server 被结束。
 - 设置页前端只通过 `cmd/borrowmic-ui/service.go` 的 `UIService` 暴露方法（`GetState`/`SetFeatures`/`SetStartInTray`/`GetLogs`/`DeleteDevice`/`SetDefaultDevice`/`StartPair`/`ConnectDevice`/`CancelPair`）；配对进度用事件 `pair:update`，前端从 `/wails/runtime.js` 引入 `Events`。修改暴露方法或 JSON 模型后必须用 `wails3 generate bindings -b -d cmd/borrowmic-ui/web/bindings ./cmd/borrowmic-ui` 重新生成绑定。文件互传占位不写配置，不得假装已实现。
-- 日志标签页必须懒加载：只有切换到「日志」Tab 才调用 `GetLogs(since)` 并每 1.5 秒增量轮询，切走或关闭窗口即停止；日志显示不得使用 `innerHTML` 拼接后台文本（用 `textContent`）。
-- `settings.GetState` 只在后台存活（日志桥可 ping 通）时调用 `adb.GetDevices` 复用后台管理的 15037 server；后台未运行时不得为刷设备列表自行拉起 ADB server。设置页轮询连接页（3 秒）和日志（1.5 秒）仅在前台对应 Tab 活动时进行。
+- 日志标签页必须懒加载显示：只有切换到「日志」Tab 才调用 `GetLogs(since)` 并每 1.5 秒增量轮询，切走、隐藏或关闭窗口即停止；但后台日志采集不受 Tab 影响，从后台启动起持续写入内存环形缓冲，首次打开从 seq 0 全量补齐；日志显示不得使用 `innerHTML` 拼接后台文本（用 `textContent`）。
+- `settings.GetState` 只在后台存活（日志桥可 ping 通）时调用 `adb.GetDevices` 复用后台管理的 15037 server；后台未运行时不得为刷设备列表自行拉起 ADB server；getprop 结果按序列号缓存，只对当前在线且首次出现的设备读取。设置页轮询连接页（5 秒）和日志（1.5 秒）仅在前台对应 Tab 可见时进行，连接页通过比较设备列表 JSON 跳过无变化 DOM 重绘。
 - 真实运行验证需确认：无参数启动不出现控制台窗口且默认打开设置页；关闭设置窗口后 `BorrowMicUI.exe` 与 WebView2 子进程退出、`BorrowMic.exe` 与采音/剪贴板继续运行；再次运行 `BorrowMic.exe` 通过单实例打开设置页；托盘“退出”（可用 `WM_COMMAND`/`cmdExit` 或真实菜单）后所有进程与 `bin\ui-bridge.json`、`bin\audio-state.json`、`bin\session.lock` 清理干净且默认录音恢复；强杀 `BorrowMic.exe` 后 scrcpy 与 Job 内 ADB server 结束、下次启动自动恢复音频备份。
 - `README.md` 不引用 `AGENTS.md`。更新用户可见行为时同步更新 `README.md` 和 `Docs/使用说明.md`。
 

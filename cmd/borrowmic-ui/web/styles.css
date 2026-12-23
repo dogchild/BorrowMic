@@ -282,6 +282,7 @@ body { overflow: hidden; }
 .badge.default { background: #dcfce7; color: #166534; }
 .badge.soon { background: #fef3c7; color: #92400e; margin-left: 4px; font-weight: 600; }
 .badge.offline { background: #f3f4f6; color: #6b7280; }
+.badge.online { background: #e0f2fe; color: #075985; }
 
 .empty-state {
   display: flex;

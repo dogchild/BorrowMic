@@ -26,7 +26,8 @@ type Options struct {
 	Version    string
 }
 
-// SavedDevice 是设置页展示的手机条目：无线条目来自 config.PairedDevices，有线条目来自当前在线的 USB 设备。
+// SavedDevice 是设置页展示的手机条目：无线条目来自 config.PairedDevices 存档（可在线或离线），
+// 有线条目仅来自当前在线的 USB 设备，不落盘。
 type SavedDevice struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
@@ -71,9 +72,11 @@ type LogEntry struct {
 }
 
 // LogsResult 是增量日志查询结果；后台未运行时 BackendRunning=false，不返回错误。
+// Instance 标识当前后台进程的日志实例，变化时前端需重置增量游标并重新全量拉取。
 type LogsResult struct {
 	Entries        []LogEntry `json:"entries"`
 	Last           int64      `json:"last"`
+	Instance       string     `json:"instance"`
 	BackendRunning bool       `json:"backendRunning"`
 	Message        string     `json:"message"`
 }
@@ -81,6 +84,11 @@ type LogsResult struct {
 type Service struct {
 	opts Options
 	hint *adb.LanHint
+
+	getDevices    func(string) []adb.Device
+	getDeviceInfo func(string, adb.Device) adb.DeviceInfo
+	stateMu       sync.Mutex
+	infoCache     map[string]adb.DeviceInfo
 
 	pairMu      sync.Mutex
 	pairStatus  PairStatus
@@ -103,6 +111,9 @@ func New(opts Options) *Service {
 		hint:          adb.GetLanIPv4Hint(),
 		pairStatus:    PairStatus{State: "idle"},
 		serversBefore: map[string]bool{},
+		getDevices:    adb.GetDevices,
+		getDeviceInfo: adb.GetDeviceInfo,
+		infoCache:     map[string]adb.DeviceInfo{},
 	}
 	s.snapshotServers()
 	return s
@@ -137,20 +148,14 @@ func (s *Service) GetState() (*State, error) {
 		st.LanPrefix = h.Prefix
 		st.LanAlias = h.Alias
 	}
-	type onlineDevice struct {
-		dev  adb.Device
-		info adb.DeviceInfo
-	}
 	// 只有常驻后台正在运行时才查询在线设备：复用后台管理的 15037 ADB server，
 	// 也避免后台被强杀后设置页轮询又自行拉起无人清理的 ADB server。
+	// getprop 结果按序列号缓存：在线期间型号/版本不会变，轮询不再反复启动 adb shell。
 	var online []onlineDevice
 	if st.AdbReady && st.BackendAlive {
-		for _, dev := range adb.GetDevices(s.opts.AdbPath) {
-			if dev.State != "device" {
-				continue
-			}
-			online = append(online, onlineDevice{dev: dev, info: adb.GetDeviceInfo(s.opts.AdbPath, dev)})
-		}
+		s.stateMu.Lock()
+		online = s.queryOnlineLocked()
+		s.stateMu.Unlock()
 	}
 	matched := make([]bool, len(online))
 	for _, d := range cfg.PairedDevices {
@@ -174,24 +179,32 @@ func (s *Service) GetState() (*State, error) {
 			Deletable:       true,
 			Default:         d.Address != "" && d.Address == cfg.LastWirelessAddress,
 		}
-		id := strings.TrimSpace(d.ID)
 		for i, od := range online {
-			if (d.Address != "" && od.dev.Serial == d.Address) ||
-				(od.info.Model != "" && od.info.Model == d.Model && id != "" && strings.TrimSpace(od.info.SerialNo) == id) ||
-				(id != "" && od.dev.Serial == id) ||
-				(id != "" && strings.TrimSpace(od.info.SerialNo) == id) {
-				item.Online = true
-				matched[i] = true
-				if item.Name == "" {
-					item.Name = strings.TrimSpace(od.info.Model)
-				}
-				break
+			if matched[i] || !matchSavedWireless(d, od.dev, od.info) {
+				continue
 			}
+			item.Online = true
+			matched[i] = true
+			if item.Model == "" {
+				item.Model = od.info.Model
+			}
+			if item.Release == "" {
+				item.Release = od.info.Release
+			}
+			if item.SDK == 0 {
+				item.SDK = od.info.SDK
+			}
+			if item.Name == "" {
+				item.Name = strings.TrimSpace(od.info.Model)
+			}
+			break
 		}
 		st.Devices = append(st.Devices, item)
 	}
+	// 在线无线设备必须已经在存档中（后台连接成功时自动归档）；这里不再把“在线但未保存”的无线设备混进列表。
+	// USB 只实时展示当前插着的设备，不写入存档，拔出后自然消失。
 	for i, od := range online {
-		if matched[i] {
+		if matched[i] || od.dev.Wireless {
 			continue
 		}
 		info := od.info
@@ -202,21 +215,6 @@ func (s *Service) GetState() (*State, error) {
 		name := strings.TrimSpace(info.Model)
 		if name == "" {
 			name = od.dev.Serial
-		}
-		if od.dev.Wireless {
-			st.Devices = append(st.Devices, SavedDevice{
-				ID:         id,
-				Name:       name,
-				Model:      info.Model,
-				Release:    info.Release,
-				SDK:        info.SDK,
-				Address:    od.dev.Serial,
-				Connection: "wireless",
-				Deletable:  false,
-				Default:    od.dev.Serial != "" && od.dev.Serial == cfg.LastWirelessAddress,
-				Online:     true,
-			})
-			continue
 		}
 		st.Devices = append(st.Devices, SavedDevice{
 			ID:         id,
@@ -238,6 +236,53 @@ func (s *Service) GetState() (*State, error) {
 		st.Pair.State = "idle"
 	}
 	return st, nil
+}
+
+type onlineDevice struct {
+	dev  adb.Device
+	info adb.DeviceInfo
+}
+
+// queryOnlineLocked 返回当前在线（state=device）设备；调用方必须持有 stateMu。
+func (s *Service) queryOnlineLocked() []onlineDevice {
+	devices := s.getDevices(s.opts.AdbPath)
+	cache := make(map[string]adb.DeviceInfo, len(devices))
+	online := make([]onlineDevice, 0, len(devices))
+	for _, dev := range devices {
+		if dev.State != "device" {
+			continue
+		}
+		key := dev.Serial
+		info, ok := s.infoCache[key]
+		if !ok {
+			info = s.getDeviceInfo(s.opts.AdbPath, dev)
+		}
+		// 设备信息完全为空通常是刚连上/瞬间读取失败，不缓存，下一次轮询再重试。
+		if strings.TrimSpace(info.SerialNo) != "" || strings.TrimSpace(info.Model) != "" || info.SDK != 0 {
+			cache[key] = info
+		}
+		online = append(online, onlineDevice{dev: dev, info: info})
+	}
+	s.infoCache = cache
+	return online
+}
+
+// matchSavedWireless 判断在线无线设备是否对应某条存档记录：优先硬件序列号，其次当前连接地址/旧地址。
+// USB 在线设备不参与无线存档匹配，避免同一台手机插线时被误标成无线在线。
+func matchSavedWireless(d config.PairedDevice, dev adb.Device, info adb.DeviceInfo) bool {
+	if !dev.Wireless {
+		return false
+	}
+	id := strings.TrimSpace(d.ID)
+	if id != "" {
+		if sn := strings.TrimSpace(info.SerialNo); sn != "" && sn == id {
+			return true
+		}
+		if dev.Serial == id {
+			return true
+		}
+	}
+	return d.Address != "" && dev.Serial == d.Address
 }
 
 // SetFeatures 保存功能开关。更改在下次启动 BorrowMic.exe 时生效。
@@ -289,6 +334,7 @@ func (s *Service) GetLogs(since int64) (*LogsResult, error) {
 		return res, nil
 	}
 	res.BackendRunning = true
+	res.Instance = client.Instance
 	res.Last = last
 	for _, e := range entries {
 		res.Entries = append(res.Entries, LogEntry{Seq: e.Seq, Time: e.Time, Kind: e.Kind, Text: e.Text})

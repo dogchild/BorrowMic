@@ -60,6 +60,7 @@ export class LogEntry {
 
 /**
  * LogsResult 是增量日志查询结果；后台未运行时 BackendRunning=false，不返回错误。
+ * Instance 标识当前后台进程的日志实例，变化时前端需重置增量游标并重新全量拉取。
  */
 export class LogsResult {
     /**
@@ -80,6 +81,13 @@ export class LogsResult {
              * @type {number}
              */
             this["last"] = 0;
+        }
+        if (!("instance" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["instance"] = "";
         }
         if (!("backendRunning" in $$source)) {
             /**
@@ -162,7 +170,8 @@ export class PairStatus {
 }
 
 /**
- * SavedDevice 是设置页展示的手机条目：无线条目来自 config.PairedDevices，有线条目来自当前在线的 USB 设备。
+ * SavedDevice 是设置页展示的手机条目：无线条目来自 config.PairedDevices 存档（可在线或离线），
+ * 有线条目仅来自当前在线的 USB 设备，不落盘。
  */
 export class SavedDevice {
     /**

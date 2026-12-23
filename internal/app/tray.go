@@ -80,11 +80,14 @@ func runDesktop(opts *cli.Options, root string, forceTray bool) int {
 	con.Title("借麦后台")
 	con.Info(fmt.Sprintf("借麦后台已启动（版本 %s，PID %d）。关闭设置窗口不会退出后台，退出请右键托盘图标选择“退出”。", Version, os.Getpid()))
 	cfg := config.Load(paths.Config, con)
-	saveRuntime := func(c *config.Config) error {
+	saveRuntime := func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error {
 		return config.Update(paths.Config, func(latest *config.Config) error {
 			latest.LastSerial = c.LastSerial
 			latest.LastMode = c.LastMode
 			latest.LastWirelessAddress = c.LastWirelessAddress
+			if dev != nil && dev.Wireless {
+				adb.RecordWirelessConnection(latest, *dev, info)
+			}
 			return nil
 		})
 	}
@@ -117,7 +120,7 @@ func runDesktop(opts *cli.Options, root string, forceTray bool) int {
 	return 0
 }
 
-func runDesktopRuntime(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save func(*config.Config) error, con *console.Console) {
+func runDesktopRuntime(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save saveRuntimeFunc, con *console.Console) {
 	if !cfg.MicEnabled {
 		if cfg.ClipboardSync && !opts.NoClipboard {
 			con.Color("设置中已关闭麦克风功能：本次仅运行剪贴板同步。", console.AttrDarkGray)

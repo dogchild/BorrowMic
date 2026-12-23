@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"borrowmic/internal/adb"
 	"borrowmic/internal/config"
 	"borrowmic/internal/uibridge"
 )
@@ -224,6 +225,125 @@ func TestGetLogsWithoutBridge(t *testing.T) {
 	}
 }
 
+func TestGetStateShowsSavedWirelessAndLiveUSBOnly(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	adbPath := filepath.Join(dir, "scrcpy", "adb.exe")
+	if err := os.MkdirAll(filepath.Dir(adbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adbPath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bridgePath := filepath.Join(dir, "bin", "ui-bridge.json")
+	br, err := uibridge.Start(bridgePath, uibridge.NewHub(20), "test", os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+
+	cfg := config.Default()
+	cfg.LastWirelessAddress = "192.168.8.4:40001"
+	cfg.PairedDevices = []config.PairedDevice{
+		{ID: "SN-A", Name: "手机A", Model: "Xiaomi 15", Release: "15", SDK: 35, Address: "192.168.8.4:40001"},
+		{ID: "SN-B", Name: "手机B", Model: "Redmi K80", Release: "15", SDK: 35, Address: "192.168.8.5:40002"},
+		{ID: "SN-C", Name: "", Model: "", Address: "192.168.8.6:40003"},
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(Options{
+		Root:       dir,
+		AdbPath:    adbPath,
+		ConfigPath: cfgPath,
+		BridgePath: bridgePath,
+		Version:    "test",
+	})
+	t.Cleanup(svc.Shutdown)
+
+	infoCalls := map[string]int{}
+	online := []adb.Device{
+		{Serial: "192.168.8.50:41000", State: "device", Wireless: true}, // 存档 B 的新地址，靠硬件序列号匹配
+		{Serial: "192.168.8.99:42000", State: "device", Wireless: true}, // 在线但未存档：不应出现在列表中
+		{Serial: "USB-SERIAL-A", State: "device", Wireless: false},      // USB 与存档 A 同硬件序列号，也只按 USB 展示
+	}
+	infos := map[string]adb.DeviceInfo{
+		"192.168.8.50:41000": {Serial: "192.168.8.50:41000", SerialNo: "SN-B", Model: "Redmi K80", Release: "15", SDK: 35, Wireless: true},
+		"192.168.8.99:42000": {Serial: "192.168.8.99:42000", SerialNo: "SN-X", Model: "Other", Release: "14", SDK: 34, Wireless: true},
+		"USB-SERIAL-A":       {Serial: "USB-SERIAL-A", SerialNo: "SN-A", Model: "Xiaomi 15", Release: "15", SDK: 35},
+	}
+	svc.getDevices = func(string) []adb.Device { return append([]adb.Device(nil), online...) }
+	svc.getDeviceInfo = func(_ string, d adb.Device) adb.DeviceInfo {
+		infoCalls[d.Serial]++
+		return infos[d.Serial]
+	}
+
+	st, err := svc.GetState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Devices) != 4 {
+		t.Fatalf("应只有 3 台存档无线 + 1 台在线 USB，实际 %d：%+v", len(st.Devices), st.Devices)
+	}
+	byID := map[string]SavedDevice{}
+	var usb []SavedDevice
+	for _, d := range st.Devices {
+		if d.Connection == "usb" {
+			usb = append(usb, d)
+			continue
+		}
+		byID[d.ID] = d
+	}
+	if len(usb) != 1 || usb[0].Address != "USB-SERIAL-A" || !usb[0].Online || usb[0].Deletable {
+		t.Fatalf("USB 条目异常：%+v", usb)
+	}
+	if d := byID["SN-A"]; d.Online || !d.Deletable || !d.Default {
+		t.Fatalf("存档 A 不应因 USB 插入而标成无线在线：%+v", d)
+	}
+	if d := byID["SN-B"]; !d.Online || !d.Deletable || d.Default {
+		t.Fatalf("存档 B 应按硬件序列号匹配为新地址在线：%+v", d)
+	}
+	if d := byID["SN-C"]; d.Online || d.Name != "192.168.8.6:40003" {
+		t.Fatalf("存档 C 异常：%+v", d)
+	}
+	for _, d := range st.Devices {
+		if d.ID == "SN-X" {
+			t.Fatalf("在线未存档无线设备不应混入列表：%+v", d)
+		}
+	}
+
+	// 第二次查询命中 getprop 缓存，不再重复启动 adb shell。
+	if _, err := svc.GetState(); err != nil {
+		t.Fatal(err)
+	}
+	if infoCalls["192.168.8.50:41000"] != 1 || infoCalls["USB-SERIAL-A"] != 1 {
+		t.Fatalf("getprop 未缓存：%+v", infoCalls)
+	}
+
+	// 拔出 USB 后条目立即消失；重新插入时重新读取设备信息。
+	online = []adb.Device{{Serial: "192.168.8.50:41000", State: "device", Wireless: true}}
+	st, err = svc.GetState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Devices) != 3 {
+		t.Fatalf("拔掉 USB 后应只剩 3 台存档无线：%+v", st.Devices)
+	}
+	for _, d := range st.Devices {
+		if d.Connection == "usb" {
+			t.Fatalf("USB 拔出后不应保留：%+v", d)
+		}
+	}
+	online = append(online, adb.Device{Serial: "USB-SERIAL-A", State: "device", Wireless: false})
+	if _, err := svc.GetState(); err != nil {
+		t.Fatal(err)
+	}
+	if infoCalls["USB-SERIAL-A"] != 2 {
+		t.Fatalf("USB 重新插入后应重新读取信息：%+v", infoCalls)
+	}
+}
+
 func TestGetLogsViaBridge(t *testing.T) {
 	dir := t.TempDir()
 	bridgePath := filepath.Join(dir, "bin", "ui-bridge.json")
@@ -254,15 +374,33 @@ func TestGetLogsViaBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.BackendRunning || len(res.Entries) != 1 || res.Entries[0].Text != "第一行" || res.Last != 1 {
+	if !res.BackendRunning || len(res.Entries) != 1 || res.Entries[0].Text != "第一行" || res.Last != 1 || res.Instance == "" {
 		t.Fatalf("res=%+v", res)
 	}
+	firstInstance := res.Instance
 	hub.Add("warn", "第二行")
 	res, err = svc.GetLogs(res.Last)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Entries) != 1 || res.Entries[0].Kind != "warn" || res.Entries[0].Text != "第二行" || res.Last != 2 {
+	if len(res.Entries) != 1 || res.Entries[0].Kind != "warn" || res.Entries[0].Text != "第二行" || res.Last != 2 || res.Instance != firstInstance {
 		t.Fatalf("增量 res=%+v", res)
+	}
+
+	// 后台重启后使用新的日志实例和从 1 开始的新序号，前端据此重置游标。
+	br.Close()
+	hub2 := uibridge.NewHub(20)
+	hub2.Add("info", "新后台第一行")
+	br2, err := uibridge.Start(bridgePath, hub2, "test", os.Getpid()+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br2.Close()
+	res, err = svc.GetLogs(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.BackendRunning || res.Instance == "" || res.Instance == firstInstance || res.Last != 1 {
+		t.Fatalf("新实例结果异常：%+v", res)
 	}
 }

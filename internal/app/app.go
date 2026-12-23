@@ -19,6 +19,9 @@ import (
 
 const Version = "1.1.0"
 
+// saveRuntimeFunc 持久化运行时连接信息：Last* 字段与无线设备存档（USB 不入档）。
+type saveRuntimeFunc func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error
+
 // Run 是 BorrowMic 主程序入口：无参数默认走无窗口桌面模式，显式参数保留命令行行为。
 func Run(opts *cli.Options, root string) int {
 	if cli.IsDesktop(opts) {
@@ -56,11 +59,14 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 			return nil
 		})
 	}
-	saveRuntime := func(c *config.Config) error {
+	saveRuntime := func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error {
 		return config.Update(paths.Config, func(latest *config.Config) error {
 			latest.LastSerial = c.LastSerial
 			latest.LastMode = c.LastMode
 			latest.LastWirelessAddress = c.LastWirelessAddress
+			if dev != nil && dev.Wireless {
+				adb.RecordWirelessConnection(latest, *dev, info)
+			}
 			return nil
 		})
 	}
@@ -148,7 +154,7 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 	return exitCode
 }
 
-func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save func(*config.Config) error, con *console.Console) (exitCode int) {
+func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save saveRuntimeFunc, con *console.Console) (exitCode int) {
 	lockTaken := false
 	var lock *session.Lock
 	var serverGuard *adbServerJob
@@ -254,7 +260,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 	if device.Wireless && adb.IsIPPortSerial(device.Serial) {
 		cfg.LastWirelessAddress = device.Serial
 	}
-	if err := save(cfg); err != nil {
+	if err := save(cfg, device, info); err != nil {
 		return fail(err.Error())
 	}
 
@@ -357,7 +363,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 				if device.Wireless && adb.IsIPPortSerial(device.Serial) {
 					cfg.LastWirelessAddress = device.Serial
 				}
-				if err := save(cfg); err != nil {
+				if err := save(cfg, device, reconnectedInfo); err != nil {
 					return fail(err.Error())
 				}
 				con.Ok(fmt.Sprintf("设备已重新连接：%s，继续采音。", device.Serial))

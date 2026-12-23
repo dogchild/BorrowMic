@@ -244,8 +244,31 @@ func TestMainFlowNormalExitMock(t *testing.T) {
 	if cfg.LastSerial != "192.168.50.2:40000" || cfg.LastMode != "Wireless" || cfg.LastWirelessAddress != "192.168.50.2:40000" {
 		t.Errorf("unexpected config: %+v", cfg)
 	}
+	if len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].ID != "MOCK-SERIAL-001" ||
+		cfg.PairedDevices[0].Address != "192.168.50.2:40000" || cfg.PairedDevices[0].Model != "MockPhone 2206123SC" {
+		t.Errorf("无线连接成功后应自动写入已保存手机：%+v", cfg.PairedDevices)
+	}
 	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
 		t.Error("session.lock should be removed after normal exit")
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowUsbDoesNotArchiveMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "USB-SERIAL-001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastSerial != "USB-SERIAL-001" || cfg.LastMode != "Usb" {
+		t.Errorf("unexpected USB config: %+v", cfg)
+	}
+	if len(cfg.PairedDevices) != 0 {
+		t.Errorf("USB 设备不应写入已保存手机：%+v", cfg.PairedDevices)
 	}
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
@@ -285,6 +308,9 @@ func TestMainFlowReconnectMock(t *testing.T) {
 	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
 	if cfg.LastSerial != "adb-mock-123._adb-tls-connect._tcp" || cfg.LastMode != "Wireless" || cfg.LastWirelessAddress != "192.168.50.2:40000" {
 		t.Errorf("unexpected config after reconnect: %+v", cfg)
+	}
+	if len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].ID != "MOCK-SERIAL-001" || cfg.PairedDevices[0].Address != "192.168.50.2:40000" {
+		t.Errorf("重连后已保存手机应保持一条记录：%+v", cfg.PairedDevices)
 	}
 	m.waitNoBorrowMic(t, 5*time.Second)
 }

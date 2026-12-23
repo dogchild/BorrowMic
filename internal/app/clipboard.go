@@ -163,7 +163,7 @@ func (r *clipboardRunner) stop() {
 }
 
 // runClipboardOnly 对应 -Clipboard：不采集麦克风，仅常驻运行剪贴板双向同步。
-func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save func(*config.Config) error, con *console.Console) int {
+func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save saveRuntimeFunc, con *console.Console) int {
 	fail := func(msg string) int {
 		con.Bad(msg)
 		return 1
@@ -234,7 +234,7 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 		if device.Wireless && adb.IsIPPortSerial(device.Serial) {
 			cfg.LastWirelessAddress = device.Serial
 		}
-		if err := save(cfg); err != nil {
+		if err := save(cfg, device, info); err != nil {
 			return fail(err.Error())
 		}
 
@@ -299,6 +299,18 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 		}
 		device = reconnected
 		info = reconnectedInfo
+		cfg.LastSerial = device.Serial
+		if device.Wireless {
+			cfg.LastMode = "Wireless"
+		} else {
+			cfg.LastMode = "Usb"
+		}
+		if device.Wireless && adb.IsIPPortSerial(device.Serial) {
+			cfg.LastWirelessAddress = device.Serial
+		}
+		if err := save(cfg, device, reconnectedInfo); err != nil {
+			con.Warn("保存重连后的设备信息失败：" + err.Error())
+		}
 		con.Ok(fmt.Sprintf("设备已重新连接：%s，继续剪贴板同步。", device.Serial))
 	}
 }

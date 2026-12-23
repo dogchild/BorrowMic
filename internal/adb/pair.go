@@ -446,69 +446,123 @@ func resolveConnectedInfo(adbPath, addr string) DeviceInfo {
 	return info
 }
 
-// SavePairedResult 把一次成功的无线连接写入配置的已保存手机列表，并更新最近连接的无线地址。
+// SavePairedResult 把一次成功的无线配对/连接写入配置的已保存手机列表，并更新最近连接的无线地址。
 func SavePairedResult(c *config.Config, res *PairResult) {
 	if c == nil || res == nil {
 		return
 	}
-	addr := strings.TrimSpace(res.Address)
-	id := strings.TrimSpace(res.Info.SerialNo)
+	upsertPairedDevice(c, strings.TrimSpace(res.Address), res.Info, true)
+}
+
+// RecordWirelessConnection 把后台实际连接成功（含自动重连）的无线设备按硬件序列号写入已保存列表。
+// 只更新存档，不修改 LastSerial/LastMode/LastWirelessAddress；USB 设备不保存。
+func RecordWirelessConnection(c *config.Config, dev Device, info DeviceInfo) {
+	if c == nil || !dev.Wireless {
+		return
+	}
+	info.Serial = dev.Serial
+	if strings.TrimSpace(info.SerialNo) == "" {
+		info.SerialNo = strings.TrimSpace(dev.Serial)
+	}
+	info.Wireless = true
+	addr := ""
+	devSerial := strings.TrimSpace(dev.Serial)
+	if IsIPPortSerial(devSerial) {
+		addr = devSerial
+	} else {
+		// mDNS 序列号不能作为连接地址。已有存档沿用其原地址；首次入库才用最近无线地址兜底。
+		id := strings.TrimSpace(info.SerialNo)
+		existing := false
+		for i := range c.PairedDevices {
+			if c.PairedDevices[i].ID != id {
+				continue
+			}
+			existing = true
+			if strings.TrimSpace(c.PairedDevices[i].Address) == "" && IsIPPortSerial(c.LastWirelessAddress) {
+				addr = strings.TrimSpace(c.LastWirelessAddress)
+			}
+			break
+		}
+		if !existing && IsIPPortSerial(c.LastWirelessAddress) {
+			addr = strings.TrimSpace(c.LastWirelessAddress)
+		}
+	}
+	upsertPairedDevice(c, addr, info, false)
+}
+
+func upsertPairedDevice(c *config.Config, addr string, info DeviceInfo, updateLast bool) {
+	serialNo := strings.TrimSpace(info.SerialNo)
+	id := serialNo
 	if id == "" {
 		id = addr
 	}
+	if id == "" {
+		return
+	}
 	now := time.Now().Format("2006-01-02 15:04:05")
+	idx := -1
 	for i := range c.PairedDevices {
-		d := &c.PairedDevices[i]
-		if d.ID == id || (addr != "" && d.Address == addr) {
-			if d.ID == "" {
-				d.ID = id
-			}
-			if res.Info.Model != "" {
-				d.Model = res.Info.Model
-			}
-			if res.Info.Release != "" {
-				d.Release = res.Info.Release
-			}
-			if res.Info.SDK != 0 {
-				d.SDK = res.Info.SDK
-			}
-			if addr != "" {
-				d.Address = addr
-			}
-			if strings.TrimSpace(d.Name) == "" {
-				if d.Model != "" {
-					d.Name = d.Model
-				} else {
-					d.Name = "手机"
-				}
-			}
-			if d.PairedAt == "" {
-				d.PairedAt = now
-			}
-			d.LastConnectedAt = now
-			if addr != "" {
-				c.LastWirelessAddress = addr
-				c.LastSerial = addr
-			}
-			return
+		if c.PairedDevices[i].ID == id {
+			idx = i
+			break
 		}
 	}
-	name := res.Info.Model
-	if strings.TrimSpace(name) == "" {
-		name = "手机"
+	// 兼容旧记录：没有硬件序列号、以连接地址作为 ID 的条目允许按地址迁移；
+	// 已有稳定硬件 ID 的记录不按地址合并，避免同 IP:端口 的不同手机被误合并。
+	if idx == -1 && addr != "" {
+		for i := range c.PairedDevices {
+			d := &c.PairedDevices[i]
+			if d.Address == addr && (d.ID == "" || d.ID == d.Address) {
+				idx = i
+				break
+			}
+		}
 	}
-	dev := config.PairedDevice{
-		ID:              id,
-		Name:            name,
-		Model:           res.Info.Model,
-		Release:         res.Info.Release,
-		SDK:             res.Info.SDK,
-		Address:         addr,
-		PairedAt:        now,
-		LastConnectedAt: now,
+	if idx >= 0 {
+		d := &c.PairedDevices[idx]
+		if d.ID == "" || (d.ID == d.Address && id != d.ID) {
+			d.ID = id
+		}
+		if info.Model != "" {
+			d.Model = info.Model
+		}
+		if info.Release != "" {
+			d.Release = info.Release
+		}
+		if info.SDK != 0 {
+			d.SDK = info.SDK
+		}
+		if addr != "" {
+			d.Address = addr
+		}
+		if strings.TrimSpace(d.Name) == "" {
+			if d.Model != "" {
+				d.Name = d.Model
+			} else {
+				d.Name = "手机"
+			}
+		}
+		if d.PairedAt == "" {
+			d.PairedAt = now
+		}
+		d.LastConnectedAt = now
+	} else {
+		name := info.Model
+		if strings.TrimSpace(name) == "" {
+			name = "手机"
+		}
+		c.PairedDevices = append(c.PairedDevices, config.PairedDevice{
+			ID:              id,
+			Name:            name,
+			Model:           info.Model,
+			Release:         info.Release,
+			SDK:             info.SDK,
+			Address:         addr,
+			PairedAt:        now,
+			LastConnectedAt: now,
+		})
 	}
-	c.PairedDevices = append(c.PairedDevices, dev)
-	if addr != "" {
+	if updateLast && addr != "" {
 		c.LastWirelessAddress = addr
 		c.LastSerial = addr
 	}

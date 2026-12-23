@@ -37,7 +37,7 @@
           <div class="card-head">
             <div>
               <h2>手机连接</h2>
-              <p class="hint">无线设备可以设为默认或删除；USB 有线设备插入后自动显示，无需配对，也无需删除。</p>
+              <p class="hint">已保存的无线手机会一直保留（显示在线/离线）；USB 有线设备只在插入时显示，无需配对也无需删除。</p>
             </div>
             <button id="refresh-btn" class="btn ghost" type="button">刷新</button>
           </div>
@@ -153,7 +153,7 @@
           <div class="card-head">
             <div>
               <h2>后台日志</h2>
-              <p id="logs-subtitle" class="hint">仅在打开本标签页时加载和刷新后台日志。</p>
+              <p id="logs-subtitle" class="hint">后台从启动起持续在内存中记录日志（最近约 2000 行），打开本标签页时一次补齐并增量刷新。</p>
             </div>
             <div class="logs-tools">
               <label class="auto-scroll"><input type="checkbox" id="logs-autoscroll" checked>自动滚动</label>

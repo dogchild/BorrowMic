@@ -82,9 +82,10 @@ type Bridge struct {
 }
 
 type bridgeFile struct {
-	Port  int    `json:"port"`
-	Token string `json:"token"`
-	PID   int    `json:"pid"`
+	Port     int    `json:"port"`
+	Token    string `json:"token"`
+	PID      int    `json:"pid"`
+	Instance string `json:"instance"`
 }
 
 type logsResponse struct {
@@ -107,6 +108,12 @@ func Start(path string, hub *Hub, version string, pid int) (*Bridge, error) {
 		return nil, err
 	}
 	token := hex.EncodeToString(raw[:])
+	var instRaw [8]byte
+	if _, err := rand.Read(instRaw[:]); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	instance := hex.EncodeToString(instRaw[:])
 	mux := http.NewServeMux()
 	b := &Bridge{hub: hub, token: token, pid: pid, path: path}
 
@@ -139,7 +146,7 @@ func Start(path string, hub *Hub, version string, pid int) (*Bridge, error) {
 		_ = ln.Close()
 		return nil, err
 	}
-	data, err := json.Marshal(bridgeFile{Port: ln.Addr().(*net.TCPAddr).Port, Token: token, PID: pid})
+	data, err := json.Marshal(bridgeFile{Port: ln.Addr().(*net.TCPAddr).Port, Token: token, PID: pid, Instance: instance})
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
@@ -188,9 +195,10 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 // Client 通过发现文件访问后台日志桥。
 type Client struct {
-	base  string
-	token string
-	http  *http.Client
+	base     string
+	token    string
+	Instance string // 当前后台日志实例标识，后台重启后会变化
+	http     *http.Client
 }
 
 func OpenClient(path string, timeout time.Duration) (*Client, error) {
@@ -205,10 +213,15 @@ func OpenClient(path string, timeout time.Duration) (*Client, error) {
 	if timeout <= 0 {
 		timeout = 800 * time.Millisecond
 	}
+	instance := f.Instance
+	if instance == "" {
+		instance = fmt.Sprintf("pid-%d", f.PID)
+	}
 	return &Client{
-		base:  fmt.Sprintf("http://127.0.0.1:%d", f.Port),
-		token: f.Token,
-		http:  &http.Client{Timeout: timeout},
+		base:     fmt.Sprintf("http://127.0.0.1:%d", f.Port),
+		token:    f.Token,
+		Instance: instance,
+		http:     &http.Client{Timeout: timeout},
 	}, nil
 }
 

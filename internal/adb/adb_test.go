@@ -228,6 +228,66 @@ func TestPairWirelessValidatesBeforeCallingAdb(t *testing.T) {
 	}
 }
 
+func TestRecordWirelessConnectionUpsertsAndSkipsUSB(t *testing.T) {
+	cfg := &config.Config{
+		LastSerial:          "adb-mock-123._adb-tls-connect._tcp",
+		LastMode:            "Wireless",
+		LastWirelessAddress: "192.168.50.2:40000",
+	}
+	// 首次实际连接（即使没经过配对向导）自动写入存档，且不改运行时 Last* 字段。
+	RecordWirelessConnection(cfg, Device{Serial: "adb-mock-123._adb-tls-connect._tcp", Wireless: true}, DeviceInfo{
+		Serial: "adb-mock-123._adb-tls-connect._tcp", SerialNo: "SN-1", Model: "MockPhone", Release: "15", SDK: 35, Wireless: true,
+	})
+	if len(cfg.PairedDevices) != 1 {
+		t.Fatalf("无线连接应自动存档：%+v", cfg.PairedDevices)
+	}
+	d := cfg.PairedDevices[0]
+	if d.ID != "SN-1" || d.Model != "MockPhone" || d.Address != "192.168.50.2:40000" {
+		t.Fatalf("存档内容异常：%+v", d)
+	}
+	if cfg.LastSerial != "adb-mock-123._adb-tls-connect._tcp" || cfg.LastWirelessAddress != "192.168.50.2:40000" {
+		t.Fatalf("RecordWirelessConnection 不应修改运行时 Last* 字段：%+v", cfg)
+	}
+
+	// 重连/换端口后按硬件序列号更新同一条记录，不重复追加。
+	RecordWirelessConnection(cfg, Device{Serial: "192.168.50.2:40001", Wireless: true}, DeviceInfo{
+		SerialNo: "SN-1", Model: "MockPhone", Release: "15", SDK: 35, Wireless: true,
+	})
+	if len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].Address != "192.168.50.2:40001" {
+		t.Fatalf("重连后未按序列号更新：%+v", cfg.PairedDevices)
+	}
+
+	// USB 不存档。
+	usbCfg := &config.Config{}
+	RecordWirelessConnection(usbCfg, Device{Serial: "USB-SERIAL", Wireless: false}, DeviceInfo{SerialNo: "SN-USB", Model: "Phone"})
+	if len(usbCfg.PairedDevices) != 0 {
+		t.Fatalf("USB 不应写入存档：%+v", usbCfg.PairedDevices)
+	}
+
+	// 没有硬件序列号时退回连接地址作为标识。
+	addrCfg := &config.Config{}
+	RecordWirelessConnection(addrCfg, Device{Serial: "192.168.50.3:40005", Wireless: true}, DeviceInfo{Model: "Other", Wireless: true})
+	if len(addrCfg.PairedDevices) != 1 || addrCfg.PairedDevices[0].ID != "192.168.50.3:40005" {
+		t.Fatalf("地址回退标识异常：%+v", addrCfg.PairedDevices)
+	}
+}
+
+func TestSavePairedResultDoesNotMergeDifferentSerialOnSameAddress(t *testing.T) {
+	cfg := &config.Config{}
+	SavePairedResult(cfg, &PairResult{Address: "192.168.50.2:40001", Info: DeviceInfo{SerialNo: "SN-1", Model: "Phone1"}})
+	// 不同硬件序列号即使碰巧复用同一地址，也不合并成同一台设备。
+	SavePairedResult(cfg, &PairResult{Address: "192.168.50.2:40001", Info: DeviceInfo{SerialNo: "SN-2", Model: "Phone2"}})
+	if len(cfg.PairedDevices) != 2 || cfg.PairedDevices[0].ID != "SN-1" || cfg.PairedDevices[1].ID != "SN-2" {
+		t.Fatalf("不同序列号不应按地址合并：%+v", cfg.PairedDevices)
+	}
+	// 旧版只有地址型 ID 的记录允许按地址迁移为硬件序列号。
+	legacy := &config.Config{PairedDevices: []config.PairedDevice{{ID: "192.168.50.9:40009", Name: "旧手机", Address: "192.168.50.9:40009"}}}
+	SavePairedResult(legacy, &PairResult{Address: "192.168.50.9:40009", Info: DeviceInfo{SerialNo: "SN-9", Model: "Legacy"}})
+	if len(legacy.PairedDevices) != 1 || legacy.PairedDevices[0].ID != "SN-9" || legacy.PairedDevices[0].Name != "旧手机" {
+		t.Fatalf("旧记录迁移异常：%+v", legacy.PairedDevices)
+	}
+}
+
 func TestSavePairedResultUpsertsAndPreservesName(t *testing.T) {
 	cfg := &config.Config{MicEnabled: true, ClipboardSync: true}
 	res := &PairResult{

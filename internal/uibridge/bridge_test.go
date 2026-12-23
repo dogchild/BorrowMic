@@ -36,6 +36,9 @@ func TestBridgeStartFetchAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if client.Instance == "" {
+		t.Fatal("发现文件应包含日志实例标识")
+	}
 	if err := client.Ping(); err != nil {
 		t.Fatal(err)
 	}
