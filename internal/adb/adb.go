@@ -29,6 +29,9 @@ const (
 	reconnectSavedConnectTimeout    = 2 * time.Second
 	reconnectCandidateVerifyTimeout = 1500 * time.Millisecond
 	reconnectPendingWait            = 2 * time.Second
+	reconnectServerRestartInterval  = 6 * time.Second
+	reconnectServerRestartTimeout   = 5 * time.Second
+	reconnectServerRestartMinLeft   = 5 * time.Second
 	adbConnectTimeout               = 5 * time.Second
 	adbGetpropTimeout               = 3 * time.Second
 	targetProbeInterval             = time.Second
@@ -442,8 +445,10 @@ func prioritizeMdnsCandidates(candidates []string, refAddr string) []string {
 // WaitDeviceReconnect 只等待断开前的同一台手机恢复，不会遍历已保存设备列表。
 // 无线重连以 mDNS 新端口为主路径，保存的旧地址仅在 mDNS 工作数秒后低频兜底；
 // 不再前置探测 ADB 列表中的旧 transport，所有候选连接后都必须通过带短超时的实时 getprop 健康与身份校验。
-// USB 不参与 mDNS 与地址重试，只等待原序列号重新出现在 ADB 列表并通过 getprop 校验。
-func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInfo DeviceInfo, waitSec int, cfg *config.Config, con *console.Console) (*Device, DeviceInfo) {
+// 若连续 6 秒仍没有候选通过完整验收，会调用 restartServer 重启专用 ADB server 以刷新 mDNS 缓存，
+// 之后继续发现，总等待时间仍不超过 waitSec。restartServer 为 nil 时禁用该自愈。
+// USB 不参与 mDNS、地址重试与 server 重启，只等待原序列号重新出现在 ADB 列表并通过 getprop 校验。
+func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInfo DeviceInfo, waitSec int, cfg *config.Config, con *console.Console, restartServer func(context.Context) bool) (*Device, DeviceInfo) {
 	wantWireless := old.Wireless
 	if ctx == nil {
 		ctx = context.Background()
@@ -513,6 +518,8 @@ func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInf
 	var pendingAddr string
 	var pendingSince time.Time
 	lastMdnsTry := map[string]time.Time{}
+	lastRestart := started
+	restartCount := 0
 
 	for {
 		if ctx.Err() != nil {
@@ -549,6 +556,38 @@ func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInf
 			} else if now.Sub(pendingSince) >= reconnectPendingWait {
 				pendingAddr = ""
 			}
+		}
+
+		// 连续 6 秒没有候选通过完整验收时，重启专用 ADB server 清空陈旧的 mDNS 缓存与旧 transport。
+		// 当前有 pending 候选时先等它本轮有界校验结束，避免打断即将成功的连接。
+		if pendingAddr == "" && restartServer != nil &&
+			now.Sub(lastRestart) >= reconnectServerRestartInterval &&
+			time.Until(deadline) >= reconnectServerRestartMinLeft {
+			restartCount++
+			if con != nil {
+				con.Warn(fmt.Sprintf("重连 6 秒仍未成功，正在重启专用 ADB 服务以刷新 mDNS 缓存（第 %d 次）……", restartCount))
+			}
+			rctx, cancel := context.WithTimeout(context.Background(), reconnectServerRestartTimeout)
+			ok := restartServer(rctx)
+			cancel()
+			lastRestart = time.Now()
+			pendingAddr = ""
+			lastDiscovery = time.Time{}
+			lastMdnsTry = map[string]time.Time{}
+			if ctx.Err() != nil {
+				return nil, DeviceInfo{}
+			}
+			if !time.Now().Before(deadline) {
+				return nil, DeviceInfo{}
+			}
+			if con != nil {
+				if ok {
+					con.Info("专用 ADB 服务已重启，继续发现设备。")
+				} else {
+					con.Warn("重启专用 ADB 服务失败，继续等待重连……")
+				}
+			}
+			continue
 		}
 
 		if pendingAddr == "" {

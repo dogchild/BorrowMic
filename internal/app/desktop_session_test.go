@@ -709,6 +709,44 @@ func TestDesktopSessionClipOnlyHotMicToggleMock(t *testing.T) {
 	}
 }
 
+func TestDesktopSessionRestartsAdbServerOnStaleMdnsMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	cfg := config.Default()
+	cfg.MicEnabled = true
+	cfg.ClipboardSync = false
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-old._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+oldAddr)
+	m.write(t, "connect-fail-addrs.txt", oldAddr+"\n")
+	m.write(t, "mdns-after-restart.txt", "adb-mock-new._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "clear-wireless-on-server-restart.txt", "1\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\nsleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 2, 12)
+
+	waitDesktopState(t, rt.mgr, 5*time.Second, "初始连接", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.Serial == oldAddr && st.MicEnabled
+	})
+	waitMockScrcpyRunning(t, m, 1)
+
+	m.write(t, "scrcpy-trigger-exit2.txt", "1\n")
+	waitDesktopState(t, rt.mgr, 4*time.Second, "进入等待重连", func(st uibridge.SessionState) bool {
+		return st.State == "reconnecting"
+	})
+	waitDesktopState(t, rt.mgr, 12*time.Second, "重启 ADB server 后恢复新端口", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.Serial == newAddr && st.MicEnabled
+	})
+	if restarts := mockServerRestartTimes(t, m); len(restarts) != 1 {
+		t.Fatalf("desktop reconnect should restart adb server once, got %v", restarts)
+	}
+	waitMockScrcpyRunning(t, m, 2)
+
+	rt.stop()
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("desktop session shutdown should terminate restarted adb server, pid=%d", serverPID)
+	}
+}
+
 func TestDesktopSessionHotClipboardOffDoesNotBlockReconnectMock(t *testing.T) {
 	m := setupMockRoot(t)
 	m.write(t, "clipboard-live.txt", "1\n")

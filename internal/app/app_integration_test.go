@@ -320,6 +320,18 @@ func mockConnectTimesFor(t *testing.T, m *mockRoot, addr string) []int64 {
 	return times
 }
 
+func mockServerRestartTimes(t *testing.T, m *mockRoot) []int64 {
+	t.Helper()
+	var times []int64
+	for _, line := range strings.Split(strings.TrimSpace(m.read("server-restarts.log")), "\n") {
+		n, err := strconv.ParseInt(strings.TrimSpace(line), 10, 64)
+		if err == nil && n > 0 {
+			times = append(times, n)
+		}
+	}
+	return times
+}
+
 func TestMainFlowReconnectMock(t *testing.T) {
 	m := setupMockRoot(t)
 	oldAddr := "192.168.50.2:40000"
@@ -354,6 +366,12 @@ func TestMainFlowReconnectMock(t *testing.T) {
 	}
 	if strings.Contains(adbCalls, "disconnect") {
 		t.Errorf("reconnect flow should not call adb disconnect:\n%s", adbCalls)
+	}
+	if n := strings.Count(m.read("server-calls.log"), "kill-server"); n != 1 {
+		t.Errorf("fast reconnect within 6s should not restart adb server, kill-server calls=%d:\n%s", n, m.read("server-calls.log"))
+	}
+	if restarts := mockServerRestartTimes(t, m); len(restarts) != 0 {
+		t.Errorf("fast reconnect within 6s should have no reconnect-time server restarts, got %v", restarts)
 	}
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on normal exit after reconnect, pid=%d", serverPID)
@@ -575,6 +593,150 @@ func TestMainFlowReconnectRechecksSDKMock(t *testing.T) {
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
+func TestMainFlowReconnectRestartsAdbServerWhenMdnsStaleMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-old._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+oldAddr)
+	m.write(t, "connect-fail-addrs.txt", oldAddr+"\n")
+	m.write(t, "mdns-after-restart.txt", "adb-mock-new._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "clear-wireless-on-server-restart.txt", "1\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "12")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{
+		"重连 6 秒仍未成功，正在重启专用 ADB 服务以刷新 mDNS 缓存（第 1 次）",
+		"专用 ADB 服务已重启，继续发现设备。",
+		"设备已重新连接：" + newAddr + "，继续采音。",
+	} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	restarts := mockServerRestartTimes(t, m)
+	if len(restarts) != 1 {
+		t.Fatalf("expected 1 reconnect-time adb server restart, got %v", restarts)
+	}
+	disc := readMockUnixMilli(t, m, "disconnect-time.txt")
+	if delay := restarts[0] - disc; delay < 5000 || delay > 9500 {
+		t.Errorf("first server restart should happen about 6s after disconnect, got %dms", delay)
+	}
+	if n := strings.Count(m.read("server-calls.log"), "kill-server"); n != 2 {
+		t.Errorf("expected initial + one reconnect restart, kill-server calls=%d:\n%s", n, m.read("server-calls.log"))
+	}
+	adbCalls := m.read("adb-calls.log")
+	if strings.Contains(adbCalls, "disconnect") {
+		t.Errorf("stale-mDNS reconnect should not call adb disconnect:\n%s", adbCalls)
+	}
+	if !strings.Contains(adbCalls, "connect | "+newAddr) {
+		t.Errorf("should connect the refreshed mDNS port:\n%s", adbCalls)
+	}
+	lines := strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "-s | "+newAddr) {
+		t.Errorf("second scrcpy run should use refreshed wireless address:\n%s", m.read("scrcpy-calls.log"))
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastWirelessAddress != newAddr || cfg.LastSerial != newAddr {
+		t.Errorf("unexpected config after stale-mDNS recovery: %+v", cfg)
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("restarted adb server should be terminated on normal exit, pid=%d", serverPID)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectRestartsAdbServerBoundedMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-old._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+oldAddr)
+	m.write(t, "connect-fail-addrs.txt", oldAddr+"\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\n")
+
+	start := time.Now()
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "20", "-PauseOnError=false")
+	if res.code != 2 {
+		t.Fatalf("exit=%d want 2\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if elapsed := time.Since(start); elapsed < 18*time.Second || elapsed > 30*time.Second {
+		t.Errorf("reconnect wait should stay bounded around 20s, took %s", elapsed)
+	}
+	if !strings.Contains(res.out, "等待 20 秒后设备仍未重新连接。") {
+		t.Errorf("output missing bounded timeout message:\n%s", res.out)
+	}
+	restarts := mockServerRestartTimes(t, m)
+	if len(restarts) != 2 {
+		t.Fatalf("expected 2 server restarts within 20s (about 6s and 12s), got %v\n%s", restarts, res.out)
+	}
+	disc := readMockUnixMilli(t, m, "disconnect-time.txt")
+	if delay := restarts[0] - disc; delay < 5000 || delay > 9500 {
+		t.Errorf("first restart should happen about 6s after disconnect, got %dms", delay)
+	}
+	if gap := restarts[1] - restarts[0]; gap < 5500 || gap > 8500 {
+		t.Errorf("restart interval should be about 6s, got %dms", gap)
+	}
+	if n := strings.Count(m.read("server-calls.log"), "kill-server"); n != 3 {
+		t.Errorf("expected initial + two reconnect restarts, kill-server calls=%d:\n%s", n, m.read("server-calls.log"))
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("restarted adb server should be terminated on failure exit, pid=%d", serverPID)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectRestartServerJoinedJobStrongKillMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-old._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+oldAddr)
+	m.write(t, "connect-fail-addrs.txt", oldAddr+"\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\n")
+
+	cmd := exec.Command(filepath.Join(m.root, "BorrowMic.exe"), "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "20", "-PauseOnError=false")
+	cmd.Env = m.env
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	}()
+
+	m.waitFor(t, 15*time.Second, func() bool {
+		return len(mockServerRestartTimes(t, m)) >= 1
+	}, "重连等待期间重启专用 ADB server")
+	m.waitFor(t, 3*time.Second, func() bool {
+		pid := m.serverPID()
+		return pid > 0 && win.IsProcessAlive(pid)
+	}, "重启后的 ADB server 存活")
+	restartedPID := m.serverPID()
+	if restartedPID == 0 {
+		t.Fatal("missing restarted adb server pid")
+	}
+	// 等重启回调完成 marker 写入和 Job 纳管，再模拟强杀主程序。
+	time.Sleep(900 * time.Millisecond)
+	if pid := m.serverPID(); pid != restartedPID {
+		t.Fatalf("restarted adb server pid changed before strong-kill check: got %d want %d", pid, restartedPID)
+	}
+
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cmd.Process.Wait()
+	m.waitFor(t, 5*time.Second, func() bool {
+		return !win.IsProcessAlive(restartedPID)
+	}, "强杀主程序后，重启并重新纳入 Job 的 ADB server 被内核清理")
+}
+
 func TestMainFlowReconnectUSBMock(t *testing.T) {
 	m := setupMockRoot(t)
 	serial := "USB-SERIAL-001"
@@ -593,6 +755,12 @@ func TestMainFlowReconnectUSBMock(t *testing.T) {
 	calls := m.read("adb-calls.log")
 	if strings.Contains(calls, "mdns | services") || strings.Contains(calls, "connect | ") {
 		t.Errorf("USB reconnect must not run mDNS or wireless connect:\n%s", calls)
+	}
+	if n := strings.Count(m.read("server-calls.log"), "kill-server"); n != 1 {
+		t.Errorf("USB reconnect must not restart adb server, kill-server calls=%d:\n%s", n, m.read("server-calls.log"))
+	}
+	if restarts := mockServerRestartTimes(t, m); len(restarts) != 0 {
+		t.Errorf("USB reconnect must have no reconnect-time server restarts, got %v", restarts)
 	}
 	lines := strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[1], "-s | "+serial) {

@@ -277,7 +277,12 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 		if serverGuard != nil {
 			serverGuard.verify(paths, con)
 		}
-		reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
+		reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con, func(rctx context.Context) bool {
+			if serverGuard == nil {
+				return false
+			}
+			return serverGuard.restart(rctx, paths, con)
+		})
 		if ctx.Err() != nil {
 			return 0
 		}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -86,6 +87,29 @@ func (s *adbServerJob) start(paths Paths, con *console.Console) (bool, bool) {
 		restarted = true
 	}
 	return true, restarted
+}
+
+// restart 在 ctx 限定的时间内重启专用 ADB server，并把新进程重新纳入当前退出清理 Job。
+// 重启失败（未发现新 server）返回 false；纳管 Job 失败时仍记录新 PID 并告警，由正常退出显式结束兜底。
+// 这里不调用 assignWithRetry，避免一次重连周期内因纳管失败再次发起无界重启。
+func (s *adbServerJob) restart(ctx context.Context, paths Paths, con *console.Console) bool {
+	if s == nil {
+		return false
+	}
+	proc := adb.RestartAdbServerContext(ctx, paths.Adb, paths.Marker, adb.ServerPort, con)
+	if proc == nil {
+		return false
+	}
+	if s.job != nil {
+		if err := s.job.Assign(uint32(proc.ID)); err == nil {
+			s.track(proc, true)
+			return true
+		} else if con != nil {
+			con.Warn(fmt.Sprintf("重启后的专用 ADB 服务（PID %d）无法纳入退出清理 Job（%v）；正常退出时会显式结束它，但强关时可能残留该 ADB 服务。", proc.ID, err))
+		}
+	}
+	s.track(proc, false)
+	return true
 }
 
 // verify 在每次启动/重启 scrcpy 前确认当前专用 ADB server 仍是已跟踪的那一个；

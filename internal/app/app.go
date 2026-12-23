@@ -349,7 +349,12 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 				waitStopHint = "可从托盘退出停止"
 			}
 			con.Color(fmt.Sprintf("  正在等待设备重连并自动恢复采音（最多 %d 秒，%s）……", opts.ReconnectSec, waitStopHint), console.AttrYellow)
-			reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
+			reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con, func(rctx context.Context) bool {
+				if serverGuard == nil {
+					return false
+				}
+				return serverGuard.restart(rctx, paths, con)
+			})
 			if ctx.Err() != nil {
 				return 0
 			}

@@ -108,6 +108,43 @@ func removeDevice(serial string) {
 	}
 }
 
+func clearWirelessDevices() {
+	devices := strings.Split(readState("devices.txt"), "\n")
+	var keep []string
+	for _, line := range devices {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		serial := fields[0]
+		if strings.Contains(serial, ":") || strings.Contains(serial, "_adb-tls-connect._tcp") {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	if len(keep) == 0 {
+		writeState("devices.txt", "")
+	} else {
+		writeState("devices.txt", strings.Join(keep, "\n")+"\n")
+	}
+}
+
+// applyServerRestartEffects 模拟真实 15037 ADB server 重启发生在重连期间时的效果：
+// 清空旧无线 transport；测试若配置了 mdns-after-restart.txt，则用新 mDNS 覆盖旧缓存一次。
+func applyServerRestartEffects() {
+	if readUnixMilli("disconnect-time.txt") == 0 {
+		return
+	}
+	appendLog("server-restarts.log", strconv.FormatInt(time.Now().UnixMilli(), 10))
+	if readState("clear-wireless-on-server-restart.txt") == "1" {
+		clearWirelessDevices()
+	}
+	if next := readState("mdns-after-restart.txt"); strings.TrimSpace(next) != "" {
+		writeState("mdns.txt", next)
+		writeState("mdns-after-restart.txt", "")
+	}
+}
+
 func addDevice(serial string) {
 	if strings.TrimSpace(serial) == "" {
 		return
@@ -304,6 +341,7 @@ func runAdb(args []string) {
 	case "start-server":
 		appendLog("server-calls.log", "start-server")
 		startFakeServer()
+		applyServerRestartEffects()
 		fmt.Println("daemon started successfully")
 	case "fork-server":
 		writeState("server-pid.txt", strconv.Itoa(os.Getpid()))

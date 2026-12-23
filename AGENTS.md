@@ -21,26 +21,26 @@ BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的�
 
 Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集成使用 Go 系统调用、COM 和 WinRT；子进程清理使用 Windows Job Object。
 
-| 路径 | 职责 |
-| --- | --- |
-| `cmd/borrowmic/` | 程序入口、版本输出、解析参数和出错暂停 |
-| `internal/cli/` | 参数定义、校验与 Usage |
-| `internal/config/` | `config.json` 读写、兼容旧字段、原子保存与损坏备份 |
-| `internal/console/` | 控制台 Unicode 输出（`WriteConsoleW`） |
-| `internal/win/` | 进程/端口查询、COM 辅助、Job Object、挂起创建子进程与逐行输出 |
-| `internal/audio/` | 音频端点发现、默认录音备份/切换/恢复、按应用输出路由、ffmpeg 回环探测 |
-| `internal/winclip/` | Windows 剪贴板纯文本读写与序列号轮询 |
-| `internal/clipbridge/` | 独立剪贴板 scrcpy-server 控制通道、剪贴板协议编解码与双向同步循环 |
-| `internal/adb/` | 专用 ADB server 生命周期、设备发现、mDNS、配对与重连身份校验 |
-| `internal/scrcpy/` | scrcpy 参数、启动、警告过滤、按应用路由轮询与退出码传递 |
-| `internal/session/` | `bin\session.lock` 原子抢锁、失效锁清理与会话识别 |
-| `internal/settings/` | 设置页后端服务（配置合并更新、已保存手机与在线状态、会话快照/活跃标记/控制转发、异步配对/连接任务、日志桥读取、退出清理临时 ADB server），不依赖 Wails |
-| `internal/uibridge/` | 后台日志环形缓冲、本机回环 HTTP 桥（日志/会话控制端点与实例标识）与发现文件读写，供设置页读取内存日志和控制单活动会话 |
-| `internal/tray/` | 纯 Go Windows 托盘（隐藏窗口 + `Shell_NotifyIconW`）、单实例互斥量 `Local\BorrowMicTray`、按需拉起并优雅关闭设置窗口 |
-| `internal/brandicon/` | 内嵌图标资源（`icon.png`/`tray.png`/`icon.ico`） |
-| `cmd/borrowmic-ui/` | Wails v3 设置页入口、`UIService` 包装与嵌入的 `web/` 静态资源及生成的 `web/bindings/` |
-| `internal/app/` | 无窗口桌面模式（托盘+后台合一）、`desktopSessionManager` 命令编排、`device_session.go` 统一设备会话层与 `feature_runtime.go`/`feature_mic.go`/`feature_clipboard.go` 功能控制器、`-Clipboard`/`-Pair`/`-Tray`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
-| `scripts/` | 发布打包脚本与 scrcpy 官方包版本/校验清单 |
+| 路径                     | 职责                                                                                                                                                                                                                      |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cmd/borrowmic/`       | 程序入口、版本输出、解析参数和出错暂停                                                                                                                                                                                                     |
+| `internal/cli/`        | 参数定义、校验与 Usage                                                                                                                                                                                                          |
+| `internal/config/`     | `config.json` 读写、兼容旧字段、原子保存与损坏备份                                                                                                                                                                                        |
+| `internal/console/`    | 控制台 Unicode 输出（`WriteConsoleW`）                                                                                                                                                                                         |
+| `internal/win/`        | 进程/端口查询、COM 辅助、Job Object、挂起创建子进程与逐行输出                                                                                                                                                                                  |
+| `internal/audio/`      | 音频端点发现、默认录音备份/切换/恢复、按应用输出路由、ffmpeg 回环探测                                                                                                                                                                                 |
+| `internal/winclip/`    | Windows 剪贴板纯文本读写与序列号轮询                                                                                                                                                                                                  |
+| `internal/clipbridge/` | 独立剪贴板 scrcpy-server 控制通道、剪贴板协议编解码与双向同步循环                                                                                                                                                                                |
+| `internal/adb/`        | 专用 ADB server 生命周期、设备发现、mDNS、配对与重连身份校验                                                                                                                                                                                  |
+| `internal/scrcpy/`     | scrcpy 参数、启动、警告过滤、按应用路由轮询与退出码传递                                                                                                                                                                                         |
+| `internal/session/`    | `bin\session.lock` 原子抢锁、失效锁清理与会话识别                                                                                                                                                                                      |
+| `internal/settings/`   | 设置页后端服务（配置合并更新、已保存手机与在线状态、会话快照/活跃标记/控制转发、异步配对/连接任务、日志桥读取、退出清理临时 ADB server），不依赖 Wails                                                                                                                                   |
+| `internal/uibridge/`   | 后台日志环形缓冲、本机回环 HTTP 桥（日志/会话控制端点与实例标识）与发现文件读写，供设置页读取内存日志和控制单活动会话                                                                                                                                                          |
+| `internal/tray/`       | 纯 Go Windows 托盘（隐藏窗口 + `Shell_NotifyIconW`）、单实例互斥量 `Local\BorrowMicTray`、按需拉起并优雅关闭设置窗口                                                                                                                                  |
+| `internal/brandicon/`  | 内嵌图标资源（`icon.png`/`tray.png`/`icon.ico`）                                                                                                                                                                                |
+| `cmd/borrowmic-ui/`    | Wails v3 设置页入口、`UIService` 包装与嵌入的 `web/` 静态资源及生成的 `web/bindings/`                                                                                                                                                       |
+| `internal/app/`        | 无窗口桌面模式（托盘+后台合一）、`desktopSessionManager` 命令编排、`device_session.go` 统一设备会话层与 `feature_runtime.go`/`feature_mic.go`/`feature_clipboard.go` 功能控制器、`-Clipboard`/`-Pair`/`-Tray`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
+| `scripts/`             | 发布打包脚本与 scrcpy 官方包版本/校验清单                                                                                                                                                                                               |
 
 `scrcpy/` 是随仓库固定提供的上游 Windows x64 便携包，保持上游文件原样，升级时整体替换并同步 `scripts/scrcpy.lock.json`。运行/构建产物不纳入 Git：`BorrowMic.exe`、`BorrowMicUI.exe`、`bin/`、`config.json`、`dist/`。`build.ps1` 构建根目录 `BorrowMic.exe`（`-H windowsgui`）与 `BorrowMicUI.exe`（`-tags production -H windowsgui`）并恢复当前终端的 Go 环境变量；显式 CLI 模式通过 `console.EnsureConsole` 附加父控制台并补齐标准句柄（标准输出为管道/文件时不替换）。`scripts/package-release.ps1` 负责本地与 CI 共用的发布打包，便携包与发布资产需同时包含两个 exe。`cmd/borrowmic-ui/web/` 为无构建步骤的静态页面（HTML/CSS/ES module），JS 绑定由 Wails v3 CLI 生成并提交。
 
@@ -93,8 +93,8 @@ Go 1.27.5，模块名 `borrowmic`，仅依赖 `golang.org/x/sys`。Windows 集�
 - **按应用路由**：AudioPolicyConfig 接口 IID 随 Windows 版本变化（Windows 10 与 Windows 11 不同），Set/Get 的 vtable 索引是 25/26；目标进程尚无音频会话时返回 `E_INVALIDARG`，需轮询，且每个新 scrcpy PID 都要重新设置，持久化偏好不会自动生效。细节以 `internal/audio/router.go` 为准。
 - **`-Probe` 的 ffmpeg 参数**：dshow 输入必须写成 `-i audio=<设备名>`，不要在值里再包一层英文双引号。
 - **子进程输出**：使用无固定行长度上限的 `lineWriter`，并设置 `cmd.WaitDelay=1s`，避免孙进程占用管道时拖住退出或重连；退出码从 `cmd.ProcessState` 读取。
-- **重连校验**：锁屏/解锁时部分厂商会重启 adbd，无线端口和序列号形式可能变化；重连必须使用 `getprop` 的 `ro.serialno`（缺失回退 `ro.boot.serialno`，再不行才比较型号）确认是同一台手机，并复检 SDK ≥30。`WaitDeviceReconnect` 只锁定断开前的当前设备，绝不遍历 `PairedDevices`；无线重连以 mDNS 为主路径（进入重连立即发现，之后每 2 秒执行 `adb mdns services`，候选优先同 IP、允许其他 IP，每轮最多 connect 4 个候选），保存的旧 `IP:旧端口` 仅在 mDNS 工作 5 秒后且本轮没有可验收候选时低频兜底（每 8 秒一次、connect 限时 2 秒）；无线不再前置探测 ADB 列表里的旧 transport，所有 mDNS/兜底候选 connect 后只对候选地址执行带 1.5 秒超时的实时 `getprop`（`SDK>0` 且身份匹配）验收，通过后才写回 `cfg.LastWirelessAddress` 并返回已校验的 `DeviceInfo`；USB 不参与 IP/mDNS，只检查 ADB 列表里原序列号是否重新出现并按 1 秒节流执行 `getprop` 校验。
-- **桌面会话编排**：`feature_runtime.go` 为每个功能维护 desired/bound、`stateEpoch` 与 `deviceGen`，同一功能重启用后台 supervisor 串行保证旧代次清理完再启动，`SetDesired`/`UnbindAll` 不阻塞命令循环；不同功能互不等待。设备 `ready` 事件递增 `deviceGen` 后统一 `BindAll`，功能事件带 `DeviceGen` 并由 manager 丢弃旧代次事件。`DeviceLost` 时先 `UnbindAll` 再通知设备会话进入统一重连；`Fatal` 只阻止该功能自重启，仅当没有任何可运行功能时才取消设备 job 回 idle。`UpdateFeatures` 只更新协议映射后的期望开关并立即回复，不直接重启设备会话，也不按“麦克风/剪贴板组合”枚举场景。`runDeviceJob` 的 `disconnect`/手动切换/自然失败清理会先 `WaitAllCleanup(5s)` 再 `adb disconnect`。`ConnectSavedWireless` 失败/超时需清理残留的不匹配无线 transport；手动「连接」只处理目标一条记录，`ResolveUSBTarget` 只按当前在线 USB 校验序列号。配对面板的 `ConnectDevice(address)` 仍只负责配对后连接并保存，要开始采音需在已保存行点击「连接」。
+- **重连校验**：锁屏/解锁时部分厂商会重启 adbd，无线端口和序列号形式可能变化；重连必须使用 `getprop` 的 `ro.serialno`（缺失回退 `ro.boot.serialno`，再不行才比较型号）确认是同一台手机，并复检 SDK ≥30。`WaitDeviceReconnect` 只锁定断开前的当前设备，绝不遍历 `PairedDevices`；无线重连以 mDNS 为主路径（进入重连立即发现，之后每 2 秒执行 `adb mdns services`，候选优先同 IP、允许其他 IP，每轮最多 connect 4 个候选），保存的旧 `IP:旧端口` 仅在 mDNS 工作 5 秒后且本轮没有可验收候选时低频兜底（每 8 秒一次、connect 限时 2 秒）；无线不再前置探测 ADB 列表里的旧 transport，所有 mDNS/兜底候选 connect 后只对候选地址执行带 1.5 秒超时的实时 `getprop`（`SDK>0` 且身份匹配）验收，通过后才写回 `cfg.LastWirelessAddress` 并返回已校验的 `DeviceInfo`；连续 6 秒没有候选通过上述完整验收且剩余时间足够完成一次约 5 秒的限时重启时，通过应用层回调重启专用 15037 ADB Server 以清空陈旧 mDNS 缓存和旧 transport，重启后清空本地候选节流并立即重新发现，但不延长总 deadline、不重置旧地址兜底节流；重启后的新 server 必须同步更新 `bin\adb-server.json` 并重新纳入同一独立退出清理 Job；USB 不参与该重启，也不参与 IP/mDNS，只检查 ADB 列表里原序列号是否重新出现并按 1 秒节流执行 `getprop` 校验。
+- **桌面会话编排**：`feature_runtime.go` 为每个功能维护 desired/bound、`stateEpoch` 与 `deviceGen`，同一功能重启用后台 supervisor 串行保证旧代次清理完再启动，`SetDesired`/`UnbindAll` 不阻塞命令循环；不同功能互不等待。设备 `ready` 事件递增 `deviceGen` 后统一 `BindAll`，功能事件带 `DeviceGen` 并由 manager 丢弃旧代次事件。`DeviceLost` 时先 `UnbindAll` 再通知设备会话进入统一重连；`Fatal` 只阻止该功能自重启，仅当没有任何可运行功能时才取消设备 job 回 idle。`UpdateFeatures` 只更新协议映射后的期望开关并立即回复，不直接重启设备会话，也不按“麦克风/剪贴板组合”枚举场景。`runDeviceJob` 的 `disconnect`/手动切换/自然失败清理会先 `WaitAllCleanup(5s)` 再 `adb disconnect`。无线重连等待中的 `serverGuard.restart` 只重启专用 15037 ADB Server 并重新纳管新 PID，不得绕过 marker/Job；此时功能已解绑，不应影响其他 ADB server。`ConnectSavedWireless` 失败/超时需清理残留的不匹配无线 transport；手动「连接」只处理目标一条记录，`ResolveUSBTarget` 只按当前在线 USB 校验序列号。配对面板的 `ConnectDevice(address)` 仍只负责配对后连接并保存，要开始采音需在已保存行点击「连接」。
 - **剪贴板锁屏限制**：Android 10+ 只有拥有前台焦点的应用或默认输入法能读剪贴板，锁屏/息屏时 shell 身份的 scrcpy-server 无法读取；电脑 → 手机即使发送成功也可能在锁屏下无法粘贴。因此功能限定为亮屏解锁可用，并通过 `dumpsys power`/`dumpsys window` 的状态字段抑制锁屏时的误报日志。
 - **剪贴板协议与清理**：`internal/clipbridge` 按 scrcpy v5.1 控制协议编解码 `SET_CLIPBOARD`/`TYPE_CLIPBOARD`/`GET_CLIPBOARD`，文本上限约 256 KB 并按 UTF-8 边界截断；`GET_CLIPBOARD` 仅用于 `clipboard_autosync=false` 的 live 测试辅助实例；退出/重连时清理临时 reverse 与设备 jar，不能影响主采音实例。清理用的 adb 命令必须有界超时，避免锁屏/重启 adbd 时旧 transport 半开把功能控制器清理和后续重连一起卡住；`clipbridge/server.go` 的启动阶段 `push`/`reverse` 使用带 5 秒单步超时的 `adb.RunContext` 并响应 ctx 取消，`clipbridge/errors.go` 用 `IsDeviceLost` 区分传输/连接类错误与本地参数/文件/协议错误。
 - **重连误判 already connected**：锁屏 adbd 重启后旧无线 transport 可能短暂/半开地留在 ADB 列表中；旧保存地址执行 `adb connect` 可能返回 `already connected to ...`。`WaitDeviceReconnect` 不得把这种输出当作恢复成功，也不得跳过 mDNS 周期；保存地址兜底产生的 `already connected` 只进入统一 `getprop` 候选验收，无法响应或身份不符就立即放弃，mDNS 每 2 秒仍独立发现新端口。恢复与否只由实时 `getprop` 健康与身份校验决定。

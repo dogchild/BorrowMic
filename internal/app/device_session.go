@@ -179,7 +179,12 @@ func (m *desktopSessionManager) runDeviceJob(ctx context.Context, job *sessionJo
 				serverGuard.verify(m.paths, m.con)
 			}
 			rcfg := m.reconnectConfig(device, connectedAddr)
-			reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, m.paths.Adb, *device, info, m.opts.ReconnectSec, rcfg, m.con)
+			reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, m.paths.Adb, *device, info, m.opts.ReconnectSec, rcfg, m.con, func(rctx context.Context) bool {
+				if serverGuard == nil {
+					return false
+				}
+				return serverGuard.restart(rctx, m.paths, m.con)
+			})
 			if ctx.Err() != nil {
 				return canceledState()
 			}

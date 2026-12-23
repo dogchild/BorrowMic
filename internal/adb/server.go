@@ -1,6 +1,7 @@
 package adb
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -122,32 +123,85 @@ func writeFileAtomic(path string, data []byte) error {
 	return win.MoveFileReplace(tmp, path)
 }
 
+const (
+	restartAdbServerDefaultTimeout = 8 * time.Second
+	restartAdbServerWaitTimeout    = 2500 * time.Millisecond
+)
+
 // RestartAdbServer 只重启本工具的专用端口 ADB server，成功后写入 marker 并返回新进程信息。
+// 保留无 ctx 接口给启动、纳管重试等既有调用方；内部同样有超时，避免卡死。
 func RestartAdbServer(adbPath, markerPath string, port int, con *console.Console) *win.ServerProc {
+	ctx, cancel := context.WithTimeout(context.Background(), restartAdbServerDefaultTimeout)
+	defer cancel()
+	return RestartAdbServerContext(ctx, adbPath, markerPath, port, con)
+}
+
+// RestartAdbServerContext 在 ctx 限制内重启本工具的专用端口 ADB server。
+// kill-server、start-server 与等待新进程都受同一个 ctx 约束；成功后原子写入 marker。
+func RestartAdbServerContext(ctx context.Context, adbPath, markerPath string, port int, con *console.Console) *win.ServerProc {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	oldKeys := map[string]bool{}
 	for _, s := range GetAdbServerProcesses(adbPath, port) {
 		oldKeys[fmt.Sprintf("%d:%d", s.ID, s.StartTimeUtcTicks)] = true
 	}
-	_, _, _ = Run(adbPath, "kill-server")
-	_, _, _ = Run(adbPath, "start-server")
-	var server *win.ServerProc
-	deadline := time.Now().Add(2500 * time.Millisecond)
-	for time.Now().Before(deadline) {
+	findNew := func() *win.ServerProc {
 		candidates := GetAdbServerProcesses(adbPath, port)
 		for i := range candidates {
 			key := fmt.Sprintf("%d:%d", candidates[i].ID, candidates[i].StartTimeUtcTicks)
 			if !oldKeys[key] {
 				s := candidates[i]
-				server = &s
-				break
+				return &s
 			}
 		}
+		return nil
+	}
+	_, _, _ = RunContext(ctx, adbPath, "kill-server")
+	if ctx.Err() != nil && findNew() == nil {
+		if con != nil {
+			con.Warn(fmt.Sprintf("重启专用 ADB 服务超时或被取消（端口 %d，kill-server 阶段）。", port))
+		}
+		return nil
+	}
+	_, _, _ = RunContext(ctx, adbPath, "start-server")
+	// start-server 可能已经拉起新 server 而客户端恰好在返回前被超时取消；先查一次，避免留下未登记的进程。
+	server := findNew()
+	if server == nil && ctx.Err() != nil {
+		if con != nil {
+			con.Warn(fmt.Sprintf("重启专用 ADB 服务超时或被取消（端口 %d，start-server 阶段）。", port))
+		}
+		return nil
+	}
+	deadline := time.Now().Add(restartAdbServerWaitTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+waitLoop:
+	for server == nil && time.Now().Before(deadline) && ctx.Err() == nil {
+		server = findNew()
 		if server != nil {
 			break
 		}
-		time.Sleep(150 * time.Millisecond)
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			break waitLoop
+		case <-timer.C:
+		}
 	}
 	if server == nil {
+		// 超时边界上再做最后一次同步查找，确保已启动的 server 尽量被登记进 marker 和退出清理。
+		server = findNew()
+	}
+	if server == nil {
+		if ctx.Err() != nil {
+			if con != nil {
+				con.Warn(fmt.Sprintf("重启专用 ADB 服务超时或被取消（端口 %d）。", port))
+			}
+			return nil
+		}
 		if con != nil {
 			if len(GetAdbServerProcesses(adbPath, port)) > 0 {
 				con.Warn(fmt.Sprintf("未能重启本工具专用 ADB 服务（端口 %d，旧服务仍在运行）；运行期间可能被 mDNS 自动重连产生额外连接。", port))
