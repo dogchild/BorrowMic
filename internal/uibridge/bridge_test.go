@@ -1,7 +1,9 @@
 package uibridge
 
 import (
+	"net/http"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -60,6 +62,105 @@ func TestBridgeStartFetchAndClose(t *testing.T) {
 	br.Close()
 	if _, err := OpenClient(path, time.Second); err == nil {
 		t.Fatal("关闭后应删除发现文件")
+	}
+}
+
+type fakeControl struct {
+	mu           sync.Mutex
+	state        SessionState
+	connectCalls []ConnectRequest
+	disconnect   int
+	connectErr   error
+}
+
+func (f *fakeControl) Session() SessionState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.state
+}
+
+func (f *fakeControl) RequestConnect(req ConnectRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.connectErr != nil {
+		return f.connectErr
+	}
+	f.connectCalls = append(f.connectCalls, req)
+	return nil
+}
+
+func (f *fakeControl) RequestDisconnect() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.disconnect++
+	return nil
+}
+
+func TestBridgeControlEndpoints(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ui-bridge.json")
+	ctrl := &fakeControl{state: SessionState{State: "running", DeviceID: "SN-1", DeviceName: "小米手机", Connection: "wireless"}}
+	br, err := StartWithControl(path, NewHub(10), "test", 1, ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+	client, err := OpenClient(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := client.Session()
+	if err != nil || st.State != "running" || st.DeviceID != "SN-1" {
+		t.Fatalf("Session=%+v err=%v", st, err)
+	}
+	if err := client.Connect(ConnectRequest{DeviceID: "SN-1", DeviceName: "小米手机", Connection: "wireless", Address: "192.168.8.4:38973"}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if len(ctrl.connectCalls) != 1 || ctrl.connectCalls[0].Address != "192.168.8.4:38973" {
+		t.Fatalf("connectCalls=%+v", ctrl.connectCalls)
+	}
+	ctrl.mu.Unlock()
+	if err := client.Connect(ConnectRequest{Connection: "wireless"}); err == nil {
+		t.Fatal("缺少设备身份应被拒绝")
+	}
+	if err := client.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if ctrl.disconnect != 1 {
+		t.Fatalf("disconnect=%d", ctrl.disconnect)
+	}
+	ctrl.mu.Unlock()
+	// 控制接口只接受 POST，GET 返回 405。
+	req, _ := http.NewRequest(http.MethodGet, client.base+"/api/connect", nil)
+	req.Header.Set("X-BorrowMic-Token", client.token)
+	resp, err := client.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/connect status=%d want 405", resp.StatusCode)
+	}
+}
+
+func TestBridgeSessionWithoutControl(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ui-bridge.json")
+	br, err := Start(path, NewHub(10), "test", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+	client, err := OpenClient(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := client.Session()
+	if err != nil || st.State != "idle" {
+		t.Fatalf("Session=%+v err=%v", st, err)
+	}
+	if err := client.Disconnect(); err == nil {
+		t.Fatal("未提供控制接口时应返回错误")
 	}
 }
 

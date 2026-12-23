@@ -6,6 +6,10 @@
 // @ts-ignore: Unused imports
 import { Create as $Create } from "/wails/runtime.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as uibridge$0 from "../uibridge/models.js";
+
 /**
  * LogEntry 是设置页日志标签页展示的一行后台日志。
  */
@@ -264,6 +268,13 @@ export class SavedDevice {
              */
             this["online"] = false;
         }
+        if (!("active" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["active"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -348,6 +359,13 @@ export class State {
              */
             this["backendAlive"] = false;
         }
+        if (!("session" in $$source)) {
+            /**
+             * @member
+             * @type {uibridge$0.SessionState}
+             */
+            this["session"] = (new uibridge$0.SessionState());
+        }
         if (!("devices" in $$source)) {
             /**
              * @member
@@ -372,14 +390,18 @@ export class State {
      * @returns {State}
      */
     static createFrom($$source = {}) {
-        const $$createField9_0 = $$createType4;
+        const $$createField9_0 = $$createType3;
         const $$createField10_0 = $$createType5;
+        const $$createField11_0 = $$createType6;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("session" in $$parsedSource) {
+            $$parsedSource["session"] = $$createField9_0($$parsedSource["session"]);
+        }
         if ("devices" in $$parsedSource) {
-            $$parsedSource["devices"] = $$createField9_0($$parsedSource["devices"]);
+            $$parsedSource["devices"] = $$createField10_0($$parsedSource["devices"]);
         }
         if ("pair" in $$parsedSource) {
-            $$parsedSource["pair"] = $$createField10_0($$parsedSource["pair"]);
+            $$parsedSource["pair"] = $$createField11_0($$parsedSource["pair"]);
         }
         return new State(/** @type {Partial<State>} */($$parsedSource));
     }
@@ -389,6 +411,7 @@ export class State {
 const $$createType0 = LogEntry.createFrom;
 const $$createType1 = $Create.Array($$createType0);
 const $$createType2 = $Create.Array($Create.Any);
-const $$createType3 = SavedDevice.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = PairStatus.createFrom;
+const $$createType3 = uibridge$0.SessionState.createFrom;
+const $$createType4 = SavedDevice.createFrom;
+const $$createType5 = $Create.Array($$createType4);
+const $$createType6 = PairStatus.createFrom;

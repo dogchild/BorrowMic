@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"borrowmic/internal/adb"
@@ -467,5 +468,117 @@ func TestGetLogsViaBridge(t *testing.T) {
 	}
 	if !res.BackendRunning || res.Instance == "" || res.Instance == firstInstance || res.Last != 1 {
 		t.Fatalf("新实例结果异常：%+v", res)
+	}
+}
+
+type testUIControl struct {
+	mu          sync.Mutex
+	session     uibridge.SessionState
+	connectReqs []uibridge.ConnectRequest
+	disconnects int
+}
+
+func (c *testUIControl) Session() uibridge.SessionState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.session
+}
+
+func (c *testUIControl) RequestConnect(req uibridge.ConnectRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.connectReqs = append(c.connectReqs, req)
+	return nil
+}
+
+func (c *testUIControl) RequestDisconnect() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.disconnects++
+	return nil
+}
+
+func (c *testUIControl) setSession(st uibridge.SessionState) {
+	c.mu.Lock()
+	c.session = st
+	c.mu.Unlock()
+}
+
+func TestSessionControlMarksActiveAndProtectsDelete(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	bridgePath := filepath.Join(dir, "bin", "ui-bridge.json")
+	cfg := config.Default()
+	cfg.LastWirelessAddress = "192.168.8.4:38973"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-XIAOMI", Name: "小米手机", Model: "2206123SC", Address: "192.168.8.4:38973",
+	}}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &testUIControl{session: uibridge.SessionState{
+		State: "running", DeviceID: "SN-XIAOMI", DeviceName: "小米手机", Connection: "wireless", Serial: "192.168.8.4:38973", Address: "192.168.8.4:38973",
+	}}
+	br, err := uibridge.StartWithControl(bridgePath, uibridge.NewHub(20), "test", os.Getpid(), ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+	svc := New(Options{
+		Root:       dir,
+		AdbPath:    filepath.Join(dir, "scrcpy", "adb.exe"),
+		ConfigPath: cfgPath,
+		LockPath:   filepath.Join(dir, "bin", "session.lock"),
+		BridgePath: bridgePath,
+		Version:    "test",
+	})
+	t.Cleanup(svc.Shutdown)
+
+	// 首屏本地存档立即显示，即使不查在线状态也必须体现当前会话使用中。
+	st, err := svc.GetSavedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.BackendAlive || st.Session.State != "running" {
+		t.Fatalf("alive=%v session=%+v", st.BackendAlive, st.Session)
+	}
+	if len(st.Devices) != 1 || !st.Devices[0].Active || st.Devices[0].Online {
+		t.Fatalf("devices=%+v（应默认离线且标记 Active）", st.Devices)
+	}
+
+	if err := svc.ConnectSavedDevice("SN-XIAOMI", "小米手机", "wireless", "", "192.168.8.4:38973"); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if len(ctrl.connectReqs) != 1 || ctrl.connectReqs[0].DeviceID != "SN-XIAOMI" || ctrl.connectReqs[0].Connection != "wireless" {
+		t.Fatalf("connectReqs=%+v", ctrl.connectReqs)
+	}
+	ctrl.mu.Unlock()
+	if err := svc.ConnectSavedDevice("", "", "wireless", "", ""); err == nil {
+		t.Fatal("缺少无线设备身份应报错")
+	}
+	if err := svc.DisconnectAllDevices(); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if ctrl.disconnects != 1 {
+		t.Fatalf("disconnects=%d", ctrl.disconnects)
+	}
+	ctrl.mu.Unlock()
+
+	// 正在使用的无线设备禁止删除。
+	if err := svc.DeleteDevice("SN-XIAOMI"); err == nil || !strings.Contains(err.Error(), "断开所有") {
+		t.Fatalf("活跃设备删除应被拒绝，err=%v", err)
+	}
+	ctrl.setSession(uibridge.SessionState{State: "disconnected"})
+	if err := svc.DeleteDevice("SN-XIAOMI"); err != nil {
+		t.Fatalf("断开后应允许删除：%v", err)
+	}
+	st, err = svc.GetSavedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Devices) != 0 || st.Session.State != "disconnected" {
+		t.Fatalf("删除后 state=%+v", st)
 	}
 }

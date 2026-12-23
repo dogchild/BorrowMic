@@ -14,6 +14,11 @@ const els = {
   },
   adbWarning: $("adb-warning"),
   refreshBtn: $("refresh-btn"),
+  sessionBar: $("session-bar"),
+  sessionSpinner: $("session-spinner"),
+  sessionTitle: $("session-title"),
+  sessionDetail: $("session-detail"),
+  disconnectAll: $("disconnect-all"),
   deviceList: $("device-list"),
   pairToggle: $("pair-toggle"),
   pairPanel: $("pair-panel"),
@@ -58,6 +63,8 @@ let pairPanelOpen = false;
 let connectMode = false;
 let savingFeatures = false;
 let savingTrayOnly = false;
+let connectRequestBusy = false;
+let disconnectBusy = false;
 let toastTimer = 0;
 
 // 多 Tab：日志 Tab 懒加载显示，但后台从启动起持续写入内存缓冲；首次打开会全量补齐。
@@ -99,6 +106,23 @@ function normalizePair(p) {
     message: (p && p.message) || "",
     logs: Array.isArray(p && p.logs) ? p.logs.slice() : [],
   };
+}
+
+function sessionOf(st) {
+  const s = (st && st.session) || {};
+  return {
+    state: s.state || "idle",
+    deviceId: s.deviceId || "",
+    deviceName: s.deviceName || "",
+    connection: s.connection || "",
+    serial: s.serial || "",
+    address: s.address || "",
+    message: s.message || "",
+  };
+}
+
+function sessionInUse(s) {
+  return ["connecting", "running", "reconnecting"].includes(s.state);
 }
 
 function setBackendBadge(alive) {
@@ -149,8 +173,53 @@ function render() {
   els.chkMic.checked = !!state.micEnabled;
   els.chkClip.checked = !!state.clipboardSync;
   els.chkTrayOnly.checked = !!state.startInTray;
+  renderSession();
   renderDevices();
   renderPair();
+}
+
+function renderSession() {
+  if (!state) return;
+  const s = sessionOf(state);
+  const connLabel = s.connection === "usb" ? "有线" : s.connection === "wireless" ? "无线" : "";
+  const name = s.deviceName || s.deviceId || "设备";
+  let title = "当前未使用设备";
+  let detail = s.message || "点击设备行的“连接”开始使用";
+  let spinning = false;
+  let uiState = s.state;
+
+  if (!state.backendAlive) {
+    title = "后台未运行";
+    detail = "请先启动 BorrowMic.exe，再在此选择设备";
+    uiState = "offline";
+  } else if (s.state === "running") {
+    title = "使用中：" + name + (connLabel ? "（" + connLabel + "）" : "");
+    detail = s.serial || s.address || "会话运行中";
+    uiState = "running";
+  } else if (s.state === "connecting") {
+    title = s.message || ("正在连接：" + name);
+    detail = s.deviceName ? name + (connLabel ? "（" + connLabel + "）" : "") : "自动寻找已保存设备或等待点击“连接”";
+    spinning = true;
+    uiState = "connecting";
+  } else if (s.state === "reconnecting") {
+    title = "等待重连：" + name + (connLabel ? "（" + connLabel + "）" : "");
+    detail = s.message || "设备掉线后正在等待自动重连";
+    spinning = true;
+    uiState = "reconnecting";
+  } else if (s.state === "disconnected") {
+    title = "已断开所有连接";
+    detail = (s.deviceName ? "刚才使用：" + s.deviceName + "；" : "") + "点击设备行的“连接”可重新开始";
+    uiState = "disconnected";
+  } else if (s.message) {
+    detail = s.message;
+  }
+
+  els.sessionBar.dataset.state = uiState;
+  els.sessionTitle.textContent = title;
+  els.sessionDetail.textContent = detail;
+  els.sessionSpinner.classList.toggle("hidden", !spinning || !state.backendAlive);
+  els.disconnectAll.disabled = disconnectBusy || !state.backendAlive;
+  els.disconnectAll.textContent = disconnectBusy ? "断开中…" : "断开所有";
 }
 
 function switchTab(tab) {
@@ -305,8 +374,15 @@ function formatAddress(d) {
 
 function renderDevices() {
   const devices = (state && state.devices) || [];
+  const sess = sessionOf(state);
   // 轮询结果未变化时跳过 DOM 重建，避免无效重绘和按钮焦点丢失。
-  const key = JSON.stringify(devices);
+  const key = JSON.stringify({
+    devices,
+    alive: !!(state && state.backendAlive),
+    sessionState: sess.state,
+    busy: connectRequestBusy,
+    disconnecting: disconnectBusy,
+  });
   if (key === lastDevicesKey) return;
   lastDevicesKey = key;
   els.deviceList.replaceChildren();
@@ -333,8 +409,10 @@ function renderDevices() {
 
 function deviceRow(d) {
   const isUsb = d.connection === "usb";
+  const sess = sessionOf(state);
+  const connectBusy = sess.state === "connecting";
   const row = document.createElement("div");
-  row.className = "device-row" + (isUsb ? " usb" : "");
+  row.className = "device-row" + (isUsb ? " usb" : "") + (d.active ? " active " + sess.state : "");
 
   const avatar = document.createElement("div");
   avatar.className = "device-avatar";
@@ -362,18 +440,27 @@ function deviceRow(d) {
     title.appendChild(def);
   }
 
-  if (!isUsb && d.online) {
+  // 已保存无线设备默认显示离线，确认在线后更新；USB 行仅在线时出现。
+  if (d.online) {
     const online = document.createElement("span");
     online.className = "badge online";
     online.textContent = "在线";
     title.appendChild(online);
-  }
-
-  if (!isUsb && !d.online) {
+  } else if (!isUsb) {
     const off = document.createElement("span");
     off.className = "badge offline";
     off.textContent = "离线";
     title.appendChild(off);
+  }
+
+  if (d.active) {
+    const activeBadge = document.createElement("span");
+    let activeText = "使用中";
+    if (sess.state === "connecting") activeText = "连接中";
+    else if (sess.state === "reconnecting") activeText = "等待重连";
+    activeBadge.className = "badge active " + sess.state;
+    activeBadge.textContent = activeText;
+    title.appendChild(activeBadge);
   }
 
   const meta = document.createElement("div");
@@ -383,7 +470,7 @@ function deviceRow(d) {
   const sub = document.createElement("div");
   sub.className = "device-sub";
   if (isUsb) {
-    sub.textContent = "当前通过 USB 连接（" + d.address + "）· 插上即用，无需配对或删除";
+    sub.textContent = "当前通过 USB 连接（" + d.address + "）· 插上即显示，断开所有后停止使用，拔线后消失";
   } else {
     const pieces = [];
     if (d.address) pieces.push(d.address);
@@ -395,12 +482,29 @@ function deviceRow(d) {
 
   const actions = document.createElement("div");
   actions.className = "device-actions";
-  if (isUsb) {
-    const note = document.createElement("span");
-    note.className = "wired-note";
-    note.textContent = "当前在线";
-    actions.appendChild(note);
-  } else if (d.deletable) {
+
+  const connectBtn = document.createElement("button");
+  connectBtn.type = "button";
+  connectBtn.className = "btn primary small";
+  if (d.active) {
+    connectBtn.textContent = sess.state === "connecting" ? "连接中…" : (sess.state === "reconnecting" ? "重连中…" : "使用中");
+  } else {
+    connectBtn.textContent = "连接";
+  }
+  connectBtn.disabled = connectRequestBusy || !state.backendAlive || d.active || connectBusy;
+  if (d.active) {
+    connectBtn.title = "当前会话正在使用该设备";
+  } else if (connectBusy) {
+    connectBtn.title = "正在连接其他设备，请稍候";
+  } else if (!state.backendAlive) {
+    connectBtn.title = "借麦后台未运行";
+  } else {
+    connectBtn.title = "连接此设备（会自动断开当前会话和其他无线连接）";
+  }
+  connectBtn.addEventListener("click", () => connectSavedDevice(d));
+  actions.appendChild(connectBtn);
+
+  if (!isUsb && d.deletable) {
     if (!d.default) {
       const defBtn = document.createElement("button");
       defBtn.type = "button";
@@ -413,12 +517,86 @@ function deviceRow(d) {
     delBtn.type = "button";
     delBtn.className = "btn danger small";
     delBtn.textContent = "删除";
+    delBtn.disabled = !!d.active || disconnectBusy;
+    if (d.active) delBtn.title = "请先点击页面顶部“断开所有”后再删除";
     delBtn.addEventListener("click", () => deleteDevice(d));
     actions.appendChild(delBtn);
   }
 
   row.append(avatar, main, actions);
   return row;
+}
+
+async function connectSavedDevice(d) {
+  if (connectRequestBusy || !state) return;
+  if (!state.backendAlive) {
+    toast("借麦后台未运行，请先启动 BorrowMic.exe", true);
+    return;
+  }
+  connectRequestBusy = true;
+  renderSession();
+  renderDevices();
+  try {
+    await UIService.ConnectSavedDevice(
+      d.id || "",
+      d.name || d.model || d.address || "",
+      d.connection || "",
+      d.connection === "usb" ? (d.address || "") : "",
+      d.address || ""
+    );
+    toast("正在连接：" + (d.name || d.address));
+    const prev = sessionOf(state);
+    state.session = {
+      state: "connecting",
+      deviceId: d.id || "",
+      deviceName: d.name || d.model || d.address || "",
+      connection: d.connection || "",
+      serial: d.connection === "usb" ? (d.address || "") : (prev.deviceId === d.id ? prev.serial : ""),
+      address: d.address || "",
+      message: "正在连接：" + (d.name || d.address || "设备"),
+    };
+    state.devices = (state.devices || []).map((x) => ({
+      ...x,
+      active: x.connection === d.connection && x.id === d.id,
+    }));
+    lastDevicesKey = "";
+    render();
+    setTimeout(() => refreshState(true), 150);
+  } catch (e) {
+    toast("连接失败：" + errText(e), true);
+  } finally {
+    connectRequestBusy = false;
+    if (state) render();
+  }
+}
+
+async function onDisconnectAll() {
+  if (disconnectBusy || !state || !state.backendAlive) return;
+  disconnectBusy = true;
+  renderSession();
+  try {
+    await UIService.DisconnectAllDevices();
+    toast("正在断开所有连接…");
+    const prev = sessionOf(state);
+    state.session = {
+      state: "disconnected",
+      deviceId: prev.deviceId,
+      deviceName: prev.deviceName,
+      connection: prev.connection,
+      serial: prev.serial,
+      address: prev.address,
+      message: "已断开所有连接",
+    };
+    state.devices = (state.devices || []).map((x) => ({ ...x, active: false }));
+    lastDevicesKey = "";
+    render();
+    setTimeout(() => refreshState(true), 150);
+  } catch (e) {
+    toast("断开失败：" + errText(e), true);
+  } finally {
+    disconnectBusy = false;
+    if (state) render();
+  }
 }
 
 async function setDefaultDevice(d) {
@@ -623,6 +801,7 @@ els.refreshBtn.addEventListener("click", async () => {
   await refreshState();
   toast("已刷新");
 });
+els.disconnectAll.addEventListener("click", onDisconnectAll);
 els.logsClear.addEventListener("click", () => {
   els.logsView.replaceChildren();
   els.logsSubtitle.textContent = "已清空当前显示；新日志会继续追加。";

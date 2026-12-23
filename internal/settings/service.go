@@ -41,6 +41,7 @@ type SavedDevice struct {
 	Deletable       bool   `json:"deletable"`
 	Default         bool   `json:"default"`
 	Online          bool   `json:"online"`
+	Active          bool   `json:"active"`
 }
 
 type PairStatus struct {
@@ -50,17 +51,18 @@ type PairStatus struct {
 }
 
 type State struct {
-	Version       string        `json:"version"`
-	MicEnabled    bool          `json:"micEnabled"`
-	ClipboardSync bool          `json:"clipboardSync"`
-	StartInTray   bool          `json:"startInTray"`
-	LanHint       string        `json:"lanHint"`
-	LanPrefix     string        `json:"lanPrefix"`
-	LanAlias      string        `json:"lanAlias"`
-	AdbReady      bool          `json:"adbReady"`
-	BackendAlive  bool          `json:"backendAlive"`
-	Devices       []SavedDevice `json:"devices"`
-	Pair          PairStatus    `json:"pair"`
+	Version       string                `json:"version"`
+	MicEnabled    bool                  `json:"micEnabled"`
+	ClipboardSync bool                  `json:"clipboardSync"`
+	StartInTray   bool                  `json:"startInTray"`
+	LanHint       string                `json:"lanHint"`
+	LanPrefix     string                `json:"lanPrefix"`
+	LanAlias      string                `json:"lanAlias"`
+	AdbReady      bool                  `json:"adbReady"`
+	BackendAlive  bool                  `json:"backendAlive"`
+	Session       uibridge.SessionState `json:"session"`
+	Devices       []SavedDevice         `json:"devices"`
+	Pair          PairStatus            `json:"pair"`
 }
 
 // LogEntry 是设置页日志标签页展示的一行后台日志。
@@ -134,6 +136,7 @@ func (s *Service) GetSavedState() (*State, error) {
 	cfg := s.loadConfigForDisplay()
 	st := s.baseState(cfg)
 	st.Devices = buildDeviceList(cfg, nil, false)
+	applySessionActive(st.Devices, st.Session)
 	s.fillPair(st)
 	return st, nil
 }
@@ -152,6 +155,7 @@ func (s *Service) GetState() (*State, error) {
 		s.stateMu.Unlock()
 	}
 	st.Devices = buildDeviceList(cfg, online, true)
+	applySessionActive(st.Devices, st.Session)
 	s.fillPair(st)
 	return st, nil
 }
@@ -177,14 +181,19 @@ func (s *Service) loadConfigForDisplay() *config.Config {
 }
 
 func (s *Service) baseState(cfg *config.Config) *State {
+	alive, sess := s.backendSession()
 	st := &State{
 		Version:       s.opts.Version,
 		MicEnabled:    cfg.MicEnabled,
 		ClipboardSync: cfg.ClipboardSync,
 		StartInTray:   cfg.StartInTray,
 		AdbReady:      fileExists(s.opts.AdbPath),
-		BackendAlive:  s.backendAlive(),
+		BackendAlive:  alive,
+		Session:       sess,
 		Devices:       []SavedDevice{},
+	}
+	if st.Session.State == "" {
+		st.Session.State = "idle"
 	}
 	if h := s.hint; h != nil {
 		st.LanHint = h.LocalIP
@@ -192,6 +201,96 @@ func (s *Service) baseState(cfg *config.Config) *State {
 		st.LanAlias = h.Alias
 	}
 	return st
+}
+
+func sessionActiveState(state string) bool {
+	switch state {
+	case "connecting", "running", "reconnecting":
+		return true
+	}
+	return false
+}
+
+func applySessionActive(devices []SavedDevice, sess uibridge.SessionState) {
+	if !sessionActiveState(sess.State) {
+		return
+	}
+	for i := range devices {
+		d := &devices[i]
+		if d.Connection != sess.Connection || sess.Connection == "" {
+			continue
+		}
+		match := sess.DeviceID != "" && d.ID == sess.DeviceID
+		if !match && d.Connection == "usb" && sess.Serial != "" && d.Address == sess.Serial {
+			match = true
+		}
+		d.Active = match
+	}
+}
+
+func (s *Service) backendSession() (bool, uibridge.SessionState) {
+	if strings.TrimSpace(s.opts.BridgePath) == "" {
+		return false, uibridge.SessionState{State: "idle"}
+	}
+	c, err := uibridge.OpenClient(s.opts.BridgePath, 600*time.Millisecond)
+	if err != nil {
+		return false, uibridge.SessionState{State: "idle"}
+	}
+	st, err := c.Session()
+	if err != nil {
+		return false, uibridge.SessionState{State: "idle"}
+	}
+	return true, st
+}
+
+func (s *Service) backendCommandClient() (*uibridge.Client, error) {
+	if strings.TrimSpace(s.opts.BridgePath) == "" {
+		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
+	}
+	c, err := uibridge.OpenClient(s.opts.BridgePath, 1200*time.Millisecond)
+	if err != nil {
+		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
+	}
+	return c, nil
+}
+
+// ConnectSavedDevice 请求后台断开无线连接并连接指定设备（无线或 USB）。
+func (s *Service) ConnectSavedDevice(id, name, connection, serial, address string) error {
+	id = strings.TrimSpace(id)
+	name = strings.TrimSpace(name)
+	connection = strings.ToLower(strings.TrimSpace(connection))
+	serial = strings.TrimSpace(serial)
+	address = strings.TrimSpace(address)
+	req := uibridge.ConnectRequest{
+		DeviceID:   id,
+		DeviceName: name,
+		Connection: connection,
+		Serial:     serial,
+		Address:    address,
+	}
+	if err := uibridge.ValidateConnectRequest(req); err != nil {
+		return err
+	}
+	client, err := s.backendCommandClient()
+	if err != nil {
+		return err
+	}
+	if err := client.Connect(req); err != nil {
+		return fmt.Errorf("连接请求失败：%w", err)
+	}
+	return nil
+}
+
+// DisconnectAllDevices 请求后台停止当前会话并执行无参数 adb disconnect 断开所有无线连接。
+func (s *Service) DisconnectAllDevices() error {
+	client, err := s.backendCommandClient()
+	if err != nil {
+		return err
+	}
+	if err := client.Disconnect(); err != nil {
+		return fmt.Errorf("断开请求失败：%w", err)
+	}
+	return nil
 }
 
 func (s *Service) fillPair(st *State) {
@@ -348,17 +447,6 @@ func (s *Service) SetStartInTray(enabled bool) error {
 	})
 }
 
-func (s *Service) backendAlive() bool {
-	if strings.TrimSpace(s.opts.BridgePath) == "" {
-		return false
-	}
-	c, err := uibridge.OpenClient(s.opts.BridgePath, 350*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	return c.Ping() == nil
-}
-
 // GetLogs 增量读取常驻后台的日志；后台未运行时返回 BackendRunning=false 而不是报错。
 func (s *Service) GetLogs(since int64) (*LogsResult, error) {
 	if since < 0 {
@@ -393,6 +481,9 @@ func (s *Service) DeleteDevice(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return errors.New("缺少设备标识")
+	}
+	if alive, sess := s.backendSession(); alive && sessionActiveState(sess.State) && sess.Connection == "wireless" && sess.DeviceID == id {
+		return errors.New("该设备正在使用中，请先点击页面顶部“断开所有”后再删除")
 	}
 	found := false
 	err := config.Update(s.opts.ConfigPath, func(c *config.Config) error {

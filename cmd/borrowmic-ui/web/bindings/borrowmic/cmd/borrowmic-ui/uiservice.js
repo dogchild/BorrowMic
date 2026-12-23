@@ -32,10 +32,29 @@ export function ConnectDevice(address) {
 
 /**
  * @param {string} id
+ * @param {string} name
+ * @param {string} connection
+ * @param {string} serial
+ * @param {string} address
+ * @returns {$CancellablePromise<void>}
+ */
+export function ConnectSavedDevice(id, name, connection, serial, address) {
+    return $Call.ByID(1652551468, id, name, connection, serial, address);
+}
+
+/**
+ * @param {string} id
  * @returns {$CancellablePromise<void>}
  */
 export function DeleteDevice(id) {
     return $Call.ByID(2950157218, id);
+}
+
+/**
+ * @returns {$CancellablePromise<void>}
+ */
+export function DisconnectAllDevices() {
+    return $Call.ByID(3541320019);
 }
 
 /**

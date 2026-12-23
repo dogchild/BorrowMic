@@ -201,7 +201,25 @@ func runAdb(args []string) {
 			fmt.Printf("disconnected %s\n", target)
 			return
 		}
-		writeState("devices.txt", "")
+		// 与真实 adb 一致：无参数 disconnect 只断开无线 transport，不影响 USB 设备。
+		devices := strings.Split(readState("devices.txt"), "\n")
+		var keep []string
+		for _, line := range devices {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			serial := fields[0]
+			if strings.Contains(serial, ":") || strings.Contains(serial, "_adb-tls-connect._tcp") {
+				continue
+			}
+			keep = append(keep, line)
+		}
+		if len(keep) == 0 {
+			writeState("devices.txt", "")
+		} else {
+			writeState("devices.txt", strings.Join(keep, "\n")+"\n")
+		}
 		fmt.Println("disconnected everything")
 	case "pair":
 		if len(args) < 3 {

@@ -3,6 +3,7 @@
 package uibridge
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,6 +27,51 @@ type Entry struct {
 	Time string `json:"time"`
 	Kind string `json:"kind"` // info | ok | warn | error | muted
 	Text string `json:"text"`
+}
+
+// SessionState 是后台当前单活动会话的快照。
+type SessionState struct {
+	State      string `json:"state"` // idle | connecting | running | reconnecting | disconnected
+	DeviceID   string `json:"deviceId"`
+	DeviceName string `json:"deviceName"`
+	Connection string `json:"connection"` // wireless | usb
+	Serial     string `json:"serial"`
+	Address    string `json:"address"`
+	Message    string `json:"message"`
+}
+
+// ConnectRequest 是设置页请求后台连接指定设备的参数。
+type ConnectRequest struct {
+	DeviceID   string `json:"deviceId"`
+	DeviceName string `json:"deviceName"`
+	Connection string `json:"connection"` // wireless | usb
+	Serial     string `json:"serial"`
+	Address    string `json:"address"`
+}
+
+// Control 由后台会话执行器实现，供本机日志桥转发设置页控制命令。
+type Control interface {
+	Session() SessionState
+	RequestConnect(req ConnectRequest) error
+	RequestDisconnect() error
+}
+
+// ValidateConnectRequest 校验控制请求的基本字段。
+func ValidateConnectRequest(req ConnectRequest) error {
+	req.Connection = strings.ToLower(strings.TrimSpace(req.Connection))
+	switch req.Connection {
+	case "wireless":
+		if strings.TrimSpace(req.DeviceID) == "" {
+			return errors.New("缺少无线设备身份")
+		}
+	case "usb":
+		if strings.TrimSpace(req.Serial) == "" && strings.TrimSpace(req.Address) == "" {
+			return errors.New("缺少 USB 设备序列号")
+		}
+	default:
+		return errors.New("不支持的连接类型")
+	}
+	return nil
 }
 
 // Hub 是固定容量的内存日志环形缓冲。
@@ -74,11 +121,13 @@ func (h *Hub) Since(since int64) ([]Entry, int64) {
 }
 
 type Bridge struct {
-	hub    *Hub
-	token  string
-	pid    int
-	path   string
-	server *http.Server
+	hub     *Hub
+	token   string
+	pid     int
+	path    string
+	version string
+	control Control
+	server  *http.Server
 }
 
 type bridgeFile struct {
@@ -95,6 +144,11 @@ type logsResponse struct {
 
 // Start 启动本机日志桥并写入发现文件 path（通常为 bin/ui-bridge.json）。
 func Start(path string, hub *Hub, version string, pid int) (*Bridge, error) {
+	return StartWithControl(path, hub, version, pid, nil)
+}
+
+// StartWithControl 在日志桥基础上暴露会话状态与控制接口。
+func StartWithControl(path string, hub *Hub, version string, pid int, control Control) (*Bridge, error) {
 	if hub == nil {
 		return nil, errors.New("uibridge: hub 不能为空")
 	}
@@ -115,7 +169,7 @@ func Start(path string, hub *Hub, version string, pid int) (*Bridge, error) {
 	}
 	instance := hex.EncodeToString(instRaw[:])
 	mux := http.NewServeMux()
-	b := &Bridge{hub: hub, token: token, pid: pid, path: path}
+	b := &Bridge{hub: hub, token: token, pid: pid, path: path, version: version, control: control}
 
 	requireToken := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +193,58 @@ func Start(path string, hub *Hub, version string, pid int) (*Bridge, error) {
 		}
 		entries, last := hub.Since(since)
 		writeJSON(w, logsResponse{Entries: entries, Last: last})
+	}))
+	mux.HandleFunc("/api/session", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, currentSession(control))
+	}))
+	mux.HandleFunc("/api/connect", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if control == nil {
+			writeError(w, http.StatusServiceUnavailable, "后台控制接口不可用")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+		var req ConnectRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "请求格式无效")
+			return
+		}
+		if err := ValidateConnectRequest(req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.Connection = strings.ToLower(strings.TrimSpace(req.Connection))
+		if err := control.RequestConnect(req); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]any{"ok": true})
+	}))
+	mux.HandleFunc("/api/disconnect", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if control == nil {
+			writeError(w, http.StatusServiceUnavailable, "后台控制接口不可用")
+			return
+		}
+		if err := control.RequestDisconnect(); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]any{"ok": true})
 	}))
 
 	b.server = &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
@@ -193,6 +299,23 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func writeError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+}
+
+func currentSession(control Control) SessionState {
+	if control == nil {
+		return SessionState{State: "idle"}
+	}
+	st := control.Session()
+	if st.State == "" {
+		st.State = "idle"
+	}
+	return st
+}
+
 // Client 通过发现文件访问后台日志桥。
 type Client struct {
 	base     string
@@ -241,6 +364,89 @@ func (c *Client) Ping() error {
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
+}
+
+// Session 获取后台当前会话状态。
+func (c *Client) Session() (SessionState, error) {
+	req, err := http.NewRequest(http.MethodGet, c.base+"/api/session", nil)
+	if err != nil {
+		return SessionState{}, err
+	}
+	req.Header.Set("X-BorrowMic-Token", c.token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return SessionState{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return SessionState{}, readBridgeError(resp, "获取会话状态")
+	}
+	var st SessionState
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&st); err != nil {
+		return SessionState{}, err
+	}
+	if st.State == "" {
+		st.State = "idle"
+	}
+	return st, nil
+}
+
+// Connect 请求后台连接指定目标设备（后台异步执行，结果通过 Session 轮询获取）。
+func (c *Client) Connect(req ConnectRequest) error {
+	req.Connection = strings.ToLower(strings.TrimSpace(req.Connection))
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	return c.postCommand("/api/connect", body)
+}
+
+// Disconnect 请求后台断开所有无线连接并停止当前会话。
+func (c *Client) Disconnect() error {
+	return c.postCommand("/api/disconnect", nil)
+}
+
+func (c *Client) postCommand(path string, body []byte) error {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(http.MethodPost, c.base+path, r)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-BorrowMic-Token", c.token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
+		return readBridgeError(resp, "后台执行控制命令")
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+func readBridgeError(resp *http.Response, prefix string) error {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	msg := ""
+	var parsed struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(data, &parsed) == nil && parsed.Error != "" {
+		msg = parsed.Error
+	}
+	if msg == "" {
+		msg = strings.TrimSpace(string(data))
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+	return fmt.Errorf("%s失败：%s", prefix, msg)
 }
 
 func (c *Client) Logs(since int64) ([]Entry, int64, error) {

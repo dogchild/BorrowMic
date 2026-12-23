@@ -35,6 +35,14 @@ func (u *UIService) SetDefaultDevice(id string) error {
 	return u.svc.SetDefaultDevice(id)
 }
 
+func (u *UIService) ConnectSavedDevice(id, name, connection, serial, address string) error {
+	return u.svc.ConnectSavedDevice(id, name, connection, serial, address)
+}
+
+func (u *UIService) DisconnectAllDevices() error {
+	return u.svc.DisconnectAllDevices()
+}
+
 func (u *UIService) StartPair(pairAddress, code string) error {
 	return u.svc.StartPair(pairAddress, code)
 }

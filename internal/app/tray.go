@@ -63,19 +63,6 @@ func runDesktop(opts *cli.Options, root string, forceTray bool) int {
 	con := console.NewLogOnly(hub.Add)
 	adb.SetEnv(adb.ServerPort)
 	paths := ResolvePaths(root)
-	bridge, bridgeErr := uibridge.Start(paths.Bridge, hub, Version, os.Getpid())
-	if bridgeErr != nil {
-		con.Warn("日志服务启动失败：" + bridgeErr.Error())
-	}
-	var closeOnce sync.Once
-	closeBridge := func() {
-		closeOnce.Do(func() {
-			if bridge != nil {
-				bridge.Close()
-			}
-		})
-	}
-	defer closeBridge()
 
 	con.Title("借麦后台")
 	con.Info(fmt.Sprintf("借麦后台已启动（版本 %s，PID %d）。关闭设置窗口不会退出后台，退出请右键托盘图标选择“退出”。", Version, os.Getpid()))
@@ -102,12 +89,27 @@ func runDesktop(opts *cli.Options, root string, forceTray bool) int {
 			return nil
 		})
 	}
+	manager := newDesktopSessionManager(opts, paths, cfg, saveRuntime, con)
+
+	bridge, bridgeErr := uibridge.StartWithControl(paths.Bridge, hub, Version, os.Getpid(), manager)
+	if bridgeErr != nil {
+		con.Warn("日志服务启动失败：" + bridgeErr.Error())
+	}
+	var closeOnce sync.Once
+	closeBridge := func() {
+		closeOnce.Do(func() {
+			if bridge != nil {
+				bridge.Close()
+			}
+		})
+	}
+	defer closeBridge()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runDesktopRuntime(ctx, opts, paths, cfg, saveRuntime, con)
+		manager.run(ctx, cfg)
 	}()
 
 	// 清理顺序：取消后台 → 等待恢复默认录音/关闭 ADB server/释放会话锁 → 删除日志桥发现文件。
@@ -129,27 +131,4 @@ func runDesktop(opts *cli.Options, root string, forceTray bool) int {
 	}
 	con.Info("借麦已退出。")
 	return 0
-}
-
-func runDesktopRuntime(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save saveRuntimeFunc, con *console.Console) {
-	if !cfg.MicEnabled {
-		if cfg.ClipboardSync && !opts.NoClipboard {
-			con.Color("设置中已关闭麦克风功能：本次仅运行剪贴板同步。", console.AttrDarkGray)
-			code := runClipboardOnly(ctx, opts, paths, cfg, save, con)
-			if ctx.Err() == nil {
-				if code != 0 {
-					con.Bad(fmt.Sprintf("剪贴板后台异常退出（代码 %d），请查看上方日志或托盘退出后重启。", code))
-				} else {
-					con.Info("剪贴板同步已停止。")
-				}
-			}
-			return
-		}
-		con.Info("所有功能均已关闭（麦克风、剪贴板同步）。请在设置页开启至少一项功能，然后退出并重新启动借麦。")
-		return
-	}
-	code := runMain(ctx, opts, paths, cfg, save, con)
-	if ctx.Err() == nil && code != 0 {
-		con.Bad(fmt.Sprintf("采音后台异常退出（代码 %d），请查看上方日志，或从托盘退出后重新启动借麦。", code))
-	}
 }

@@ -110,6 +110,30 @@ func TestDeviceInfoMatchesIdentity(t *testing.T) {
 	}
 }
 
+func TestSavedDeviceMatchesIdentity(t *testing.T) {
+	rec := config.PairedDevice{ID: "SN-XIAOMI", Address: "192.168.8.4:38973", Model: "2206123SC"}
+	if !SavedDeviceMatches(rec, Device{Serial: "adb-abc._adb-tls-connect._tcp", Wireless: true, State: "device"}, DeviceInfo{SDK: 35, SerialNo: "sn-xiaomi", Model: "2206123SC"}) {
+		t.Error("同硬件序列号应匹配，即使无线端口变化")
+	}
+	if SavedDeviceMatches(rec, Device{Serial: "adb-other._adb-tls-connect._tcp", Wireless: true, State: "device"}, DeviceInfo{SDK: 35, SerialNo: "SN-OTHER", Model: "2206123SC"}) {
+		t.Error("不同硬件序列号不能仅凭型号匹配")
+	}
+	if SavedDeviceMatches(rec, Device{Serial: "USB123", Wireless: false, State: "device"}, DeviceInfo{SDK: 35, SerialNo: "SN-XIAOMI"}) {
+		t.Error("USB 设备不能匹配无线记录")
+	}
+	if SavedDeviceMatches(rec, Device{Serial: "192.168.8.4:38973", Wireless: true}, DeviceInfo{SDK: 0}) {
+		t.Error("SDK<=0 表示身份未确认")
+	}
+	addressRec := config.PairedDevice{Address: "192.168.8.4:38973"}
+	if !SavedDeviceMatches(addressRec, Device{Serial: "192.168.8.4:38973", Wireless: true}, DeviceInfo{SDK: 35}) {
+		t.Error("无硬件序列号的旧记录应按保存地址匹配")
+	}
+	legacy := config.PairedDevice{ID: "192.168.8.4:38973", Model: "2206123SC"}
+	if !SavedDeviceMatches(legacy, Device{Serial: "192.168.8.4:40000", Wireless: true}, DeviceInfo{SDK: 35, Model: "2206123SC"}) {
+		t.Error("旧地址 ID 记录端口变化后应按型号兼容匹配")
+	}
+}
+
 func TestPrioritizeMdnsCandidates(t *testing.T) {
 	cands := []string{"192.168.50.9:40001", "192.168.50.2:40001", "192.168.50.2:40002"}
 	got := prioritizeMdnsCandidates(cands, "192.168.50.2:37000")

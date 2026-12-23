@@ -1,0 +1,369 @@
+package app
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"borrowmic/internal/adb"
+	"borrowmic/internal/cli"
+	"borrowmic/internal/config"
+	"borrowmic/internal/console"
+	"borrowmic/internal/uibridge"
+	"borrowmic/internal/win"
+)
+
+type testDesktopRuntime struct {
+	mgr      *desktopSessionManager
+	cancel   context.CancelFunc
+	done     chan struct{}
+	stopOnce sync.Once
+	stopped  bool
+}
+
+func (d *testDesktopRuntime) stop() {
+	d.stopOnce.Do(func() {
+		d.cancel()
+		select {
+		case <-d.done:
+			d.stopped = true
+		case <-time.After(10 * time.Second):
+		}
+	})
+}
+
+func startTestDesktopRuntime(t *testing.T, m *mockRoot, cfg *config.Config, waitSec, reconnectSec int) *testDesktopRuntime {
+	t.Helper()
+	t.Setenv("MOCK_STATE_DIR", m.stateDir)
+	if err := config.Save(filepath.Join(m.root, "config.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	adb.SetEnv(adb.ServerPort)
+	paths := ResolvePaths(m.root)
+	hub := uibridge.NewHub(2000)
+	con := console.NewLogOnly(hub.Add)
+	save := func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error {
+		return config.Update(paths.Config, func(latest *config.Config) error {
+			latest.LastSerial = c.LastSerial
+			latest.LastMode = c.LastMode
+			latest.LastWirelessAddress = c.LastWirelessAddress
+			if dev != nil && dev.Wireless {
+				adb.RecordWirelessConnection(latest, *dev, info)
+			}
+			return nil
+		})
+	}
+	opts := cli.DefaultOptions()
+	opts.WaitSec = waitSec
+	opts.ReconnectSec = reconnectSec
+	opts.NoSwitchDefault = true
+	opts.NoClipboard = true
+	loaded := config.Load(paths.Config, nil)
+	mgr := newDesktopSessionManager(&opts, paths, loaded, save, con)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mgr.run(ctx, loaded)
+	}()
+	rt := &testDesktopRuntime{mgr: mgr, cancel: cancel, done: done}
+	t.Cleanup(func() {
+		rt.stop()
+		if !rt.stopped {
+			t.Errorf("桌面会话执行器未能在 10 秒内退出")
+		}
+	})
+	return rt
+}
+
+func waitDesktopState(t *testing.T, mgr *desktopSessionManager, timeout time.Duration, desc string, pred func(uibridge.SessionState) bool) uibridge.SessionState {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last uibridge.SessionState
+	for time.Now().Before(deadline) {
+		last = mgr.Session()
+		if pred(last) {
+			return last
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("等待 %s 超时，当前状态：%+v", desc, last)
+	return last
+}
+
+func scrcpyCallCount(m *mockRoot) int {
+	raw := strings.TrimSpace(m.read("scrcpy-calls.log"))
+	if raw == "" {
+		return 0
+	}
+	return len(strings.Split(raw, "\n"))
+}
+
+func mockScrcpyPID(m *mockRoot) uint32 {
+	raw := strings.TrimSpace(m.read("scrcpy-pid.txt"))
+	n, _ := strconv.ParseUint(raw, 10, 32)
+	return uint32(n)
+}
+
+func waitMockScrcpyRunning(t *testing.T, m *mockRoot, count int) uint32 {
+	t.Helper()
+	m.waitFor(t, 5*time.Second, func() bool {
+		pid := mockScrcpyPID(m)
+		return scrcpyCallCount(m) >= count && pid > 0 && win.IsProcessAlive(pid)
+	}, "mock scrcpy running")
+	return mockScrcpyPID(m)
+}
+
+func TestDesktopSessionConnectFailureStaysIdleAndDisconnectAllStopsMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.ClipboardSync = false
+	// 未设置默认连接地址：启动自动连接时不会去尝试已保存设备，只等待局域网发现。
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-B", Name: "手机B", Model: "MockPhone 2206123SC", Address: "192.168.50.3:40002",
+	}}
+	m.write(t, "serialno-map.txt", "adb-b._adb-tls-connect._tcp=SN-B\n")
+	m.write(t, "connect-serial.txt", "adb-b._adb-tls-connect._tcp\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	// 启动时局域网无设备：自动连接失败后必须保持 idle，后台执行器不能退出。
+	idle := waitDesktopState(t, rt.mgr, 4*time.Second, "启动自动连接失败后 idle", func(st uibridge.SessionState) bool {
+		return st.State == "idle" && st.Message != ""
+	})
+	if idle.Message == "" || strings.Contains(idle.Message, "所有功能均已关闭") {
+		t.Fatalf("启动失败应显示可读原因：%+v", idle)
+	}
+
+	// 手动连接失败：回到 idle，之后仍能继续接受手动连接。
+	m.write(t, "connect-fail.txt", "1\n")
+	if err := rt.mgr.RequestConnect(uibridge.ConnectRequest{
+		DeviceID: "SN-B", DeviceName: "手机B", Connection: "wireless", Address: "192.168.50.3:40002",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 3*time.Second, "手动连接中", func(st uibridge.SessionState) bool { return st.State == "connecting" })
+	failed := waitDesktopState(t, rt.mgr, 4*time.Second, "手动连接失败回到 idle", func(st uibridge.SessionState) bool {
+		return st.State == "idle" && strings.Contains(st.Message, "连接失败")
+	})
+	if !strings.Contains(failed.Message, "连接失败") {
+		t.Fatalf("失败信息异常：%+v", failed)
+	}
+	os.Remove(filepath.Join(m.stateDir, "connect-fail.txt"))
+
+	if err := rt.mgr.RequestConnect(uibridge.ConnectRequest{
+		DeviceID: "SN-B", DeviceName: "手机B", Connection: "wireless", Address: "192.168.50.3:40002",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	running := waitDesktopState(t, rt.mgr, 5*time.Second, "手动连接成功 running", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-B" && st.Connection == "wireless"
+	})
+	if running.Serial != "adb-b._adb-tls-connect._tcp" || running.Address != "192.168.50.3:40002" {
+		t.Fatalf("running snapshot=%+v", running)
+	}
+	pid := waitMockScrcpyRunning(t, m, 1)
+	if !strings.Contains(m.read("scrcpy-calls.log"), "adb-b._adb-tls-connect._tcp") {
+		t.Fatalf("scrcpy 应连接目标 B：\n%s", m.read("scrcpy-calls.log"))
+	}
+	// 连接成功必须落档：Last* 与 PairedDevices 都更新。
+	savedCfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if savedCfg.LastSerial != "adb-b._adb-tls-connect._tcp" || savedCfg.LastMode != "Wireless" || savedCfg.LastWirelessAddress != "192.168.50.3:40002" {
+		t.Fatalf("成功后应持久化运行时连接：%+v", savedCfg)
+	}
+	if len(savedCfg.PairedDevices) != 1 || savedCfg.PairedDevices[0].ID != "SN-B" || savedCfg.PairedDevices[0].Address != "192.168.50.3:40002" {
+		t.Fatalf("无线设备应记录地址：%+v", savedCfg.PairedDevices)
+	}
+
+	if err := rt.mgr.RequestDisconnect(); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 2*time.Second, "断开所有后 disconnected", func(st uibridge.SessionState) bool {
+		return st.State == "disconnected"
+	})
+	m.waitFor(t, 5*time.Second, func() bool {
+		return strings.Contains(m.read("adb-calls.log"), "\ndisconnect\n") || strings.HasPrefix(m.read("adb-calls.log"), "disconnect\n")
+	}, "adb disconnect 调用")
+	m.waitFor(t, 5*time.Second, func() bool {
+		return pid == 0 || !win.IsProcessAlive(pid)
+	}, "旧 scrcpy 退出")
+	// 本次运行内不自动重连：等待超过 ReconnectSec 后仍为 disconnected，且不再启动 scrcpy。
+	time.Sleep(1500 * time.Millisecond)
+	if st := rt.mgr.Session(); st.State != "disconnected" {
+		t.Fatalf("手动断开后不应自动重连：%+v", st)
+	}
+	if scrcpyCallCount(m) != 1 {
+		t.Fatalf("断开后不应再启动 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+	if strings.TrimSpace(m.read("devices.txt")) != "" {
+		t.Fatalf("adb disconnect 后无线设备应被移除：%q", m.read("devices.txt"))
+	}
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Fatal("退出后应释放 session.lock")
+	}
+}
+
+func TestDesktopSessionSwitchWirelessKeepsOneActiveMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.ClipboardSync = false
+	cfg.LastWirelessAddress = "192.168.50.2:40001"
+	cfg.PairedDevices = []config.PairedDevice{
+		{ID: "SN-A", Name: "手机A", Model: "MockPhone 2206123SC", Address: "192.168.50.2:40001"},
+		{ID: "SN-B", Name: "手机B", Model: "MockPhone 2206123SC", Address: "192.168.50.3:40002"},
+	}
+	m.write(t, "devices.txt", "192.168.50.2:40001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40001=SN-A\nadb-b._adb-tls-connect._tcp=SN-B\n")
+	m.write(t, "connect-serial.txt", "adb-b._adb-tls-connect._tcp\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\nsleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	waitDesktopState(t, rt.mgr, 5*time.Second, "自动连接 A 运行", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	pidA := waitMockScrcpyRunning(t, m, 1)
+
+	// 点击 B 的“连接”：自动停止 A、执行 adb disconnect 并只启动 B。
+	if err := rt.mgr.RequestConnect(uibridge.ConnectRequest{
+		DeviceID: "SN-B", DeviceName: "手机B", Connection: "wireless", Address: "192.168.50.3:40002",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 6*time.Second, "切换到 B 运行", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-B" && st.Serial == "adb-b._adb-tls-connect._tcp"
+	})
+	waitMockScrcpyRunning(t, m, 2)
+	m.waitFor(t, 5*time.Second, func() bool { return pidA == 0 || !win.IsProcessAlive(pidA) }, "A 的 scrcpy 停止")
+	if scrcpyCallCount(m) != 2 {
+		t.Fatalf("A→B 切换应只启动两次 scrcpy（A、B）：\n%s", m.read("scrcpy-calls.log"))
+	}
+	lines := strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "adb-b._adb-tls-connect._tcp") {
+		t.Fatalf("最后一次 scrcpy 应为 B：\n%s", m.read("scrcpy-calls.log"))
+	}
+	if logs := m.read("adb-calls.log"); !strings.Contains(logs, "\ndisconnect\n") && !strings.HasPrefix(logs, "disconnect\n") {
+		t.Fatalf("切换应调用无参数 adb disconnect：\n%s", logs)
+	}
+	devs := m.read("devices.txt")
+	if strings.Contains(devs, "192.168.50.2:40001") || !strings.Contains(devs, "adb-b._adb-tls-connect._tcp") {
+		t.Fatalf("切换后 ADB 只应保留 B：\n%s", devs)
+	}
+	savedCfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if len(savedCfg.PairedDevices) != 2 || savedCfg.LastSerial != "adb-b._adb-tls-connect._tcp" || savedCfg.LastWirelessAddress != "192.168.50.3:40002" {
+		t.Fatalf("切换后配置异常：%+v", savedCfg)
+	}
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+}
+
+func TestDesktopSessionWirelessSwitchStopsUSBAndKeepsUSBInAdbMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.ClipboardSync = false
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-B", Name: "手机B", Model: "MockPhone 2206123SC", Address: "192.168.50.3:40002",
+	}}
+	m.write(t, "devices.txt", "USB-A device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "USB-A=SN-USB\nadb-b._adb-tls-connect._tcp=SN-B\n")
+	m.write(t, "connect-serial.txt", "adb-b._adb-tls-connect._tcp\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\nsleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	usbRunning := waitDesktopState(t, rt.mgr, 5*time.Second, "自动使用 USB", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.Connection == "usb" && st.Serial == "USB-A"
+	})
+	if usbRunning.DeviceID != "SN-USB" {
+		t.Fatalf("USB snapshot=%+v", usbRunning)
+	}
+	pidUSB := waitMockScrcpyRunning(t, m, 1)
+
+	if err := rt.mgr.RequestConnect(uibridge.ConnectRequest{
+		DeviceID: "SN-B", DeviceName: "手机B", Connection: "wireless", Address: "192.168.50.3:40002",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 6*time.Second, "无线 B 运行", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.Connection == "wireless" && st.DeviceID == "SN-B"
+	})
+	waitMockScrcpyRunning(t, m, 2)
+	m.waitFor(t, 5*time.Second, func() bool { return pidUSB == 0 || !win.IsProcessAlive(pidUSB) }, "USB 会话的 scrcpy 停止")
+	if scrcpyCallCount(m) != 2 {
+		t.Fatalf("USB→无线只应有两个会话：\n%s", m.read("scrcpy-calls.log"))
+	}
+	devs := m.read("devices.txt")
+	if !strings.Contains(devs, "USB-A") || !strings.Contains(devs, "adb-b._adb-tls-connect._tcp") {
+		t.Fatalf("adb disconnect 不应移除 USB，且应连上 B：\n%s", devs)
+	}
+	if strings.Contains(devs, "192.168.50.2:40001") {
+		t.Fatalf("不应残留旧无线设备：\n%s", devs)
+	}
+
+	if err := rt.mgr.RequestDisconnect(); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 2*time.Second, "断开所有", func(st uibridge.SessionState) bool { return st.State == "disconnected" })
+	m.waitFor(t, 10*time.Second, func() bool {
+		d := m.read("devices.txt")
+		return !strings.Contains(d, "adb-b._adb-tls-connect._tcp")
+	}, "无线 B 被 adb disconnect 移除")
+	time.Sleep(300 * time.Millisecond)
+	if devs := m.read("devices.txt"); !strings.Contains(devs, "USB-A") {
+		t.Fatalf("adb disconnect 后 USB 仍应在 ADB 中：%q", devs)
+	}
+	if scrcpyCallCount(m) != 2 {
+		t.Fatalf("断开后不应重连或重启 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+}
+
+func TestDesktopSessionCancelDuringReconnectWaitMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.ClipboardSync = false
+	cfg.LastWirelessAddress = "192.168.50.2:40001"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-A", Name: "手机A", Model: "MockPhone 2206123SC", Address: "192.168.50.2:40001",
+	}}
+	m.write(t, "devices.txt", "192.168.50.2:40001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40001=SN-A\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 20)
+
+	waitDesktopState(t, rt.mgr, 6*time.Second, "进入等待重连", func(st uibridge.SessionState) bool {
+		return st.State == "reconnecting" && st.DeviceID == "SN-A"
+	})
+	// 等待重连期间点击“断开所有”：立即取消重连，不启动新的 scrcpy。
+	if err := rt.mgr.RequestDisconnect(); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 2*time.Second, "取消重连并断开", func(st uibridge.SessionState) bool { return st.State == "disconnected" })
+	m.waitFor(t, 5*time.Second, func() bool {
+		logs := m.read("adb-calls.log")
+		return strings.Contains(logs, "\ndisconnect\n") || strings.HasPrefix(logs, "disconnect\n")
+	}, "取消重连时执行 adb disconnect")
+	time.Sleep(500 * time.Millisecond)
+	if st := rt.mgr.Session(); st.State != "disconnected" {
+		t.Fatalf("取消重连后应保持 disconnected：%+v", st)
+	}
+	if scrcpyCallCount(m) != 1 {
+		t.Fatalf("取消重连后不应启动新 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+}

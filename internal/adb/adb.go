@@ -170,7 +170,7 @@ func TryConnectWireless(adbPath, addr string, cfg *config.Config) bool {
 	return tryConnectWirelessContext(context.Background(), adbPath, addr, cfg)
 }
 
-func tryConnectWirelessContext(parent context.Context, adbPath, addr string, cfg *config.Config) bool {
+func connectWirelessRaw(parent context.Context, adbPath, addr string) bool {
 	if addr == "" || !reIPPort.MatchString(addr) {
 		return false
 	}
@@ -183,13 +183,17 @@ func tryConnectWirelessContext(parent context.Context, adbPath, addr string, cfg
 	if err != nil || ctx.Err() != nil {
 		return false
 	}
-	if reConnected.MatchString(out) {
-		if cfg != nil {
-			cfg.LastWirelessAddress = addr
-		}
-		return true
+	return reConnected.MatchString(out)
+}
+
+func tryConnectWirelessContext(parent context.Context, adbPath, addr string, cfg *config.Config) bool {
+	if !connectWirelessRaw(parent, adbPath, addr) {
+		return false
 	}
-	return false
+	if cfg != nil {
+		cfg.LastWirelessAddress = addr
+	}
+	return true
 }
 
 func onlineWirelessCount(devices []Device) int {
@@ -215,7 +219,7 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 		}
 		if mode != "Usb" && address != "" && (lastAddressAttempt.IsZero() || time.Since(lastAddressAttempt) >= addressRetryInterval) {
 			lastAddressAttempt = time.Now()
-			_ = TryConnectWireless(adbPath, address, cfg)
+			_ = tryConnectWirelessContext(ctx, adbPath, address, cfg)
 		}
 		devices := GetDevices(adbPath)
 		if mode != "Usb" && address == "" && requestedSerial == "" {
@@ -224,7 +228,7 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 				connectedSaved := false
 				if !triedSaved && cfg.LastWirelessAddress != "" {
 					triedSaved = true
-					if TryConnectWireless(adbPath, cfg.LastWirelessAddress, cfg) {
+					if tryConnectWirelessContext(ctx, adbPath, cfg.LastWirelessAddress, cfg) {
 						connectedSaved = true
 						lastDiscovery = time.Now()
 						devices = GetDevices(adbPath)
@@ -235,7 +239,7 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 					lastDiscovery = time.Now()
 					for _, cand := range FindMdnsCandidates(adbPath) {
 						if cand != cfg.LastWirelessAddress {
-							_ = TryConnectWireless(adbPath, cand, cfg)
+							_ = tryConnectWirelessContext(ctx, adbPath, cand, cfg)
 						}
 					}
 					devices = GetDevices(adbPath)

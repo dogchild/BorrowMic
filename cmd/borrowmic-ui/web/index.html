@@ -37,9 +37,20 @@
           <div class="card-head">
             <div>
               <h2>手机连接</h2>
-              <p class="hint">已保存的无线手机会一直保留（显示在线/离线）；USB 有线设备只在插入时显示，无需配对也无需删除。</p>
+              <p class="hint">已保存的无线手机会一直保留（默认显示离线，确认在线后自动更新）；USB 有线设备只在插入时显示。同一时间只使用一台设备，点击“连接”会自动切换并断开其他连接。</p>
             </div>
             <button id="refresh-btn" class="btn ghost" type="button">刷新</button>
+          </div>
+
+          <div id="session-bar" class="session-bar" data-state="idle">
+            <div class="session-info">
+              <span id="session-spinner" class="spinner hidden"></span>
+              <div class="session-text">
+                <div id="session-title" class="session-title">当前未使用设备</div>
+                <div id="session-detail" class="session-detail"></div>
+              </div>
+            </div>
+            <button id="disconnect-all" class="btn danger" type="button">断开所有</button>
           </div>
 
           <div id="device-list" class="device-list"></div>
