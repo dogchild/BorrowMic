@@ -73,12 +73,13 @@ func main() {
 		win   *application.WebviewWindow
 		winMu sync.RWMutex
 	)
+	uiService := &UIService{svc: svc}
 	wailsApp := application.New(application.Options{
 		Name:        "借麦设置",
 		Description: "BorrowMic 设置",
 		Icon:        brandicon.ICO,
 		Services: []application.Service{
-			application.NewService(&UIService{svc: svc}),
+			application.NewService(uiService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
@@ -124,8 +125,8 @@ func main() {
 	}
 	if restore.Maximised {
 		// 不能用 StartState=WindowStateMaximised：Wails v3.1 会在最大化后按初始位置再调 setPosition，
-		// 把已最大化的窗口挪到 (X, Y) 导致错位。改为隐藏创建，由 attachWindowTracker 在页面加载后
-		// 先最大化再显示，既保持位置正确，也避免以普通尺寸闪现。
+		// 把已最大化的窗口挪到 (X, Y) 导致错位。改为隐藏创建，等前端首屏数据渲染完成后由
+		// attachWindowTracker 返回的 windowRevealer 先最大化再显示，避免窗口先出现、内容后填充的空白间隔。
 		windowOptions.Hidden = true
 	}
 	if !restore.Centered {
@@ -147,7 +148,9 @@ func main() {
 		}
 	}
 	tracker := newWindowTracker(paths.Config, win, initialPlacement, windowPlacementSaveDelay)
-	attachWindowTracker(win, tracker, restore.Maximised)
+	if revealer := attachWindowTracker(win, tracker, restore.Maximised); revealer != nil {
+		uiService.onWindowReady = revealer.Reveal
+	}
 
 	err = wailsApp.Run()
 	tracker.Flush()

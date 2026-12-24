@@ -10,7 +10,12 @@ import (
 	"borrowmic/internal/config"
 )
 
-const windowPlacementSaveDelay = 400 * time.Millisecond
+const (
+	windowPlacementSaveDelay = 400 * time.Millisecond
+	// 隐藏创建的最大化窗口等待前端首屏渲染完成信号的最长时间；超时后无条件显示，避免脚本异常时窗口一直不可见。
+	// 留出足够余量，避免低负载机器上 WebView2/前端启动稍慢时兜底先于首屏渲染触发，又出现空白间隔。
+	maximisedRevealFallback = 2500 * time.Millisecond
+)
 
 // windowProbe 抽象出跟踪窗口所需的最小窗口接口，*application.WebviewWindow 天然满足。
 type windowProbe interface {
@@ -240,29 +245,70 @@ func probeWindow(probe windowProbe) windowProbeState {
 	return state
 }
 
+// windowRevealer 负责在首屏渲染完成后一次性显示隐藏创建的最大化窗口。
+// 超过 fallback 仍未收到前端信号时按超时兜底显示，保证页面脚本异常时窗口不会一直不可见。
+type windowRevealer struct {
+	mu       sync.Mutex
+	revealed bool
+	timer    *time.Timer
+	maximise func()
+	show     func()
+	arm      func()
+}
+
+func newWindowRevealer(maximise, show, arm func(), fallback time.Duration) *windowRevealer {
+	r := &windowRevealer{
+		maximise: maximise,
+		show:     show,
+		arm:      arm,
+	}
+	r.mu.Lock()
+	r.timer = time.AfterFunc(fallback, r.Reveal)
+	r.mu.Unlock()
+	return r
+}
+
+// Reveal 只执行一次：先最大化隐藏窗口再显示，最后才开始采样窗口位置与尺寸。
+func (r *windowRevealer) Reveal() {
+	r.mu.Lock()
+	if r.revealed {
+		r.mu.Unlock()
+		return
+	}
+	r.revealed = true
+	timer := r.timer
+	r.mu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	if r.maximise != nil {
+		r.maximise()
+	}
+	if r.show != nil {
+		r.show()
+	}
+	if r.arm != nil {
+		r.arm()
+	}
+}
+
 // attachWindowTracker 安装窗口事件钩子：钩子同步执行且先于 Wails 默认关闭监听器，
 // 使关闭前能可靠抓取窗口最终位置与状态。
-// startMaximised 为 true 时窗口以 Hidden 方式创建（见 main.go），页面加载后先最大化再显示；
-// 若页面脚本异常导致运行时就绪事件不触发，则由 WebView 导航完成钩子兜底显示，避免窗口一直不可见。
-func attachWindowTracker(win *application.WebviewWindow, tracker *windowTracker, startMaximised bool) {
-	var revealOnce sync.Once
-	revealMaximised := func() {
-		revealOnce.Do(func() {
-			win.Maximise()
-			win.Show()
-		})
-		tracker.Arm()
-	}
-	win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
-		if startMaximised {
-			revealMaximised()
-			return
-		}
-		tracker.Arm()
-	})
+// startMaximised 为 true 时窗口以 Hidden 方式创建（见 main.go）：导航/运行时就绪只表示页面框架加载完，
+// 还不能保证首屏数据已渲染，因此返回的 windowRevealer 必须由前端在首屏 render() 后通过 NotifyWindowReady
+// 触发显示（超时则自动兜底显示）；普通启动仍由 WindowRuntimeReady 启用窗口跟踪。
+func attachWindowTracker(win *application.WebviewWindow, tracker *windowTracker, startMaximised bool) *windowRevealer {
+	var revealer *windowRevealer
 	if startMaximised {
-		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
-			revealMaximised()
+		revealer = newWindowRevealer(
+			func() { win.Maximise() },
+			func() { win.Show() },
+			tracker.Arm,
+			maximisedRevealFallback,
+		)
+	} else {
+		win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+			tracker.Arm()
 		})
 	}
 	activityEvents := []events.WindowEventType{
@@ -280,6 +326,7 @@ func attachWindowTracker(win *application.WebviewWindow, tracker *windowTracker,
 	win.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
 		tracker.CaptureOnClose()
 	})
+	return revealer
 }
 
 func collectWorkAreas(screens []*application.Screen) []screenWorkArea {

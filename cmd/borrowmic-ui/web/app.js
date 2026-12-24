@@ -106,6 +106,38 @@ let stateRefreshQueuedSilent = true;
 let stateRefreshPromise = null;
 let lastDevicesKey = "";
 let lastRenderKey = "";
+let windowReadySent = false;
+
+// 最大化启动时窗口以隐藏方式创建；等首屏数据 render 完成并留出一帧绘制时间后再通知后端显示，
+// 避免窗口先以空背景出现、随后才填充内容。隐藏窗口里 rAF 可能被暂停，用定时器兜底。
+function notifyWindowReady() {
+  if (windowReadySent) return;
+  windowReadySent = true;
+  const paintReady = new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(finish, 60);
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(finish));
+    }
+  });
+  const fontsReady =
+    document.fonts && document.fonts.ready
+      ? Promise.race([
+          document.fonts.ready.catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 120)),
+        ])
+      : Promise.resolve();
+  Promise.all([fontsReady, paintReady])
+    .then(() => UIService.NotifyWindowReady())
+    .catch(() => {});
+}
 
 function errText(e) {
   if (!e) return "未知错误";
@@ -293,6 +325,7 @@ function render() {
   renderSession();
   renderDevices();
   renderPair();
+  notifyWindowReady();
 }
 
 function featureValuesOfState(st) {
@@ -1175,7 +1208,12 @@ async function loadInitialState() {
   } catch (e) {
     // 首屏快速读取失败时交由后面的完整刷新处理并提示。
   }
-  await refreshState();
+  try {
+    await refreshState();
+  } finally {
+    // 本地读取与完整刷新都失败时仍需允许窗口按静态框架显示，不能一直等后端兜底超时。
+    if (!windowReadySent) notifyWindowReady();
+  }
 }
 
 window.addEventListener("focus", () => {
