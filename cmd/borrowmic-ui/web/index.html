@@ -19,7 +19,7 @@
         </div>
       </div>
       <div class="titlebar-actions">
-        <span id="backend-badge" class="backend-badge offline">后台未运行</span>
+        <span id="backend-badge" class="backend-badge offline hidden" role="status" aria-live="polite">后台已断开</span>
         <span id="version" class="version"></span>
         <div class="window-controls" role="group" aria-label="窗口控制">
           <button id="win-min" class="window-btn" type="button" aria-label="最小化" title="最小化">
@@ -51,8 +51,13 @@
         <section class="card">
           <div class="card-head">
             <div class="card-head-text">
-              <h2>手机连接</h2>
-              <p class="hint">已保存的无线手机会一直保留（默认显示离线，确认在线后自动更新）；USB 有线设备只在插入时显示。同一时间只使用一台设备，点击“连接”会自动切换并断开其他连接。若在“功能”页将麦克风与剪贴板同步全部关闭，所有设备的“连接”按钮会禁用；顶部“断开所有”仍可用于清理无线连接。</p>
+              <div class="card-title-row">
+                <h2>手机连接</h2>
+                <button id="connect-help-btn" class="help-btn" type="button" aria-label="查看手机连接说明" aria-expanded="false" aria-controls="connect-help-popover">?</button>
+                <div id="connect-help-popover" class="help-popover hidden" role="note">
+                  <p>已配对的无线手机会一直保留；USB 有线只在插入时显示。同一时间只使用一台设备，点击“连接”会自动切换并断开其他连接。若在“功能”页将所有功能全部关闭，所有设备的“连接”按钮会禁用；“断开所有”按钮仍可用于清理无线连接。</p>
+                </div>
+              </div>
             </div>
             <button id="refresh-btn" class="btn ghost" type="button">刷新</button>
           </div>
@@ -135,7 +140,7 @@
               <input type="checkbox" id="chk-mic">
               <span class="feature-text">
                 <span class="feature-title">麦克风</span>
-                <span class="feature-desc">启动 BorrowMic.exe 时把手机作为电脑麦克风（scrcpy 采集）</span>
+                <span class="feature-desc">把手机当作电脑麦克风</span>
               </span>
             </label>
             <label class="feature-row" for="chk-clip">
@@ -159,15 +164,15 @@
           <div class="card-head">
             <div class="card-head-text">
               <h2>启动方式</h2>
-              <p class="hint">控制启动 BorrowMic.exe 时的窗口行为；随上方“保存”一起保存，下次启动生效。</p>
+              <p class="hint">控制启动时是否显示设置界面，下次启动生效。</p>
             </div>
           </div>
           <div class="feature-list">
             <label class="feature-row" for="chk-tray-only">
               <input type="checkbox" id="chk-tray-only">
               <span class="feature-text">
-                <span class="feature-title">启动时直接挂在托盘里，不显示设置界面</span>
-                <span class="feature-desc">默认关闭：启动时打开设置界面；开启后只显示托盘图标，双击托盘图标可打开设置</span>
+                <span class="feature-title">启动时直接驻留托盘，不显示设置界面</span>
+                <span class="feature-desc">默认关闭：启动时打开设置界面；开启后只在系统托盘显示图标。</span>
               </span>
             </label>
           </div>
@@ -178,7 +183,7 @@
           <span id="feature-status" class="feature-status" role="status"></span>
         </div>
 
-        <p class="footnote">关闭设置窗口只会释放设置进程与 WebView2；借麦后台继续驻留托盘，双击托盘图标可再次打开设置。</p>
+        <p class="footnote">关闭设置窗口会结束设置程序并释放界面资源；后台继续驻留托盘，双击托盘图标可再次打开设置。</p>
       </section>
 
       <!-- 日志页：首次切换到本页才加载并开始轮询 -->
@@ -187,7 +192,7 @@
           <div class="card-head">
             <div class="card-head-text">
               <h2>后台日志</h2>
-              <p id="logs-subtitle" class="hint">后台从启动起持续在内存中记录日志（最近约 2000 行），打开本标签页时一次补齐并增量刷新。</p>
+              <p id="logs-subtitle" class="hint">本标签页打开时每 1.5 秒增量刷新。</p>
             </div>
             <div class="logs-tools">
               <label class="auto-scroll"><input type="checkbox" id="logs-autoscroll" checked>自动滚动</label>

@@ -172,22 +172,14 @@ html.window-maximised .window-icon-restore { display: block; }
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--text-3);
+  background: var(--warn);
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.16);
   transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
-.backend-badge.online {
-  color: var(--ok-text);
-  border-color: rgba(74, 222, 128, 0.30);
-  background: rgba(74, 222, 128, 0.10);
-}
-.backend-badge.online::before {
-  background: var(--ok);
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.18);
-}
 .backend-badge.offline {
-  color: var(--text-3);
-  border-color: var(--border);
-  background: rgba(255, 255, 255, 0.04);
+  color: var(--warn-text);
+  border-color: rgba(251, 191, 36, 0.34);
+  background: rgba(251, 191, 36, 0.13);
 }
 
 .version {
@@ -293,6 +285,77 @@ html.window-maximised .window-icon-restore { display: block; }
 }
 .card-head-text { min-width: 0; max-width: 900px; }
 .card-head h2 { margin: 0; font-size: 15.5px; font-weight: 650; letter-spacing: 0.1px; }
+.card-title-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.help-btn {
+  appearance: none;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease), border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.help-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.10); }
+.help-btn.active {
+  color: #fff;
+  background: var(--grad);
+  border-color: transparent;
+  box-shadow: 0 3px 10px rgba(99, 102, 241, 0.35);
+}
+.help-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.help-popover {
+  position: absolute;
+  top: calc(100% + 9px);
+  left: 0;
+  z-index: 30;
+  width: 440px;
+  max-width: calc(100vw - 84px);
+  padding: 11px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(38, 30, 72, 0.98), rgba(25, 20, 52, 0.98));
+  box-shadow: 0 14px 36px rgba(6, 3, 20, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.62;
+  letter-spacing: 0;
+  white-space: normal;
+  animation: help-pop 130ms var(--ease);
+}
+.help-popover::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 74px;
+  width: 9px;
+  height: 9px;
+  background: rgb(38, 30, 72);
+  border-left: 1px solid rgba(255, 255, 255, 0.15);
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+  transform: rotate(45deg);
+}
+.help-popover p { margin: 0; }
+@keyframes help-pop {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .hint { margin: 3px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.55; }
 .inline-hint { margin-top: 8px; }
 
@@ -412,14 +475,20 @@ html.window-maximised .window-icon-restore { display: block; }
 }
 
 .session-bar[data-state="connecting"],
-.session-bar[data-state="reconnecting"] {
+.session-bar[data-state="reconnecting"],
+.session-bar[data-state="offline"] {
   border-color: rgba(251, 191, 36, 0.34);
   background: linear-gradient(90deg, rgba(251, 191, 36, 0.13), rgba(251, 191, 36, 0.04));
 }
 .session-bar[data-state="connecting"] .session-title,
-.session-bar[data-state="reconnecting"] .session-title { color: var(--warn-text); }
+.session-bar[data-state="reconnecting"] .session-title,
+.session-bar[data-state="offline"] .session-title { color: var(--warn-text); }
 .session-bar[data-state="connecting"] .session-dot,
 .session-bar[data-state="reconnecting"] .session-dot { display: none; }
+.session-bar[data-state="offline"] .session-dot {
+  background: var(--warn);
+  box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.16);
+}
 
 .session-bar[data-state="disconnected"] {
   border-color: rgba(251, 113, 133, 0.28);
@@ -430,8 +499,6 @@ html.window-maximised .window-icon-restore { display: block; }
   background: var(--danger);
   box-shadow: 0 0 0 4px rgba(251, 113, 133, 0.15);
 }
-
-.session-bar[data-state="offline"] .session-title { color: var(--text-2); }
 
 /* 设备列表 */
 .device-list { display: flex; flex-direction: column; gap: 8px; }

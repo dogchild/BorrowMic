@@ -266,11 +266,11 @@ func (s *Service) backendSession() (bool, uibridge.SessionState) {
 
 func (s *Service) backendCommandClient() (*uibridge.Client, error) {
 	if strings.TrimSpace(s.opts.BridgePath) == "" {
-		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
+		return nil, errors.New("后台已断开，请重新运行 BorrowMic.exe")
 	}
 	c, err := uibridge.OpenClient(s.opts.BridgePath, 1200*time.Millisecond)
 	if err != nil {
-		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
+		return nil, errors.New("后台已断开，请重新运行 BorrowMic.exe")
 	}
 	return c, nil
 }
@@ -278,11 +278,11 @@ func (s *Service) backendCommandClient() (*uibridge.Client, error) {
 // backendFeatureClient 给热更新功能留出延迟初始化（抢会话锁/启动专用 ADB server）的时间。
 func (s *Service) backendFeatureClient() (*uibridge.Client, error) {
 	if strings.TrimSpace(s.opts.BridgePath) == "" {
-		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
+		return nil, errors.New("后台已断开，请重新运行 BorrowMic.exe")
 	}
 	c, err := uibridge.OpenClient(s.opts.BridgePath, 25*time.Second)
 	if err != nil {
-		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
+		return nil, errors.New("后台已断开，请重新运行 BorrowMic.exe")
 	}
 	return c, nil
 }
@@ -472,17 +472,17 @@ func (s *Service) GetLogs(since int64) (*LogsResult, error) {
 	}
 	res := &LogsResult{Entries: []LogEntry{}, Last: since}
 	if strings.TrimSpace(s.opts.BridgePath) == "" {
-		res.Message = "借麦后台未运行。请先启动 BorrowMic.exe，再打开本窗口查看日志。"
+		res.Message = "后台已断开，请重新运行 BorrowMic.exe 后再查看日志。"
 		return res, nil
 	}
 	client, err := uibridge.OpenClient(s.opts.BridgePath, 900*time.Millisecond)
 	if err != nil {
-		res.Message = "借麦后台未运行。请先启动 BorrowMic.exe，再打开本窗口查看日志。"
+		res.Message = "后台已断开，请重新运行 BorrowMic.exe 后再查看日志。"
 		return res, nil
 	}
 	entries, last, err := client.Logs(since)
 	if err != nil {
-		res.Message = "借麦后台未运行或暂时无法连接。"
+		res.Message = "后台已断开或暂时无法连接。"
 		return res, nil
 	}
 	res.BackendRunning = true
@@ -501,7 +501,7 @@ func (s *Service) DeleteDevice(id string) error {
 		return errors.New("缺少设备标识")
 	}
 	if alive, sess := s.backendSession(); alive && sessionActiveState(sess.State) && sess.Connection == "wireless" && sess.DeviceID == id {
-		return errors.New("该设备正在使用中，请先点击页面顶部“断开所有”后再删除")
+		return errors.New("该设备正在使用中，请先点击“断开所有”按钮后再删除")
 	}
 	found := false
 	err := config.Update(s.opts.ConfigPath, func(c *config.Config) error {

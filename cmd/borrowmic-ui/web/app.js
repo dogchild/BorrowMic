@@ -13,6 +13,8 @@ const els = {
     logs: $("panel-logs"),
   },
   adbWarning: $("adb-warning"),
+  connectHelpBtn: $("connect-help-btn"),
+  connectHelpPopover: $("connect-help-popover"),
   refreshBtn: $("refresh-btn"),
   sessionBar: $("session-bar"),
   sessionSpinner: $("session-spinner"),
@@ -44,7 +46,6 @@ const els = {
   chkTrayOnly: $("chk-tray-only"),
   featureSave: $("feature-save"),
   featureStatus: $("feature-status"),
-  logsSubtitle: $("logs-subtitle"),
   logsAutoScroll: $("logs-autoscroll"),
   logsClear: $("logs-clear"),
   logsStatus: $("logs-status"),
@@ -87,6 +88,7 @@ let deleteDialogDevice = null;
 let deleteDialogBusy = false;
 let deleteDialogPrevFocus = null;
 let deleteBackdropArmed = false;
+let connectHelpOpen = false;
 
 // 多 Tab：日志 Tab 懒加载显示，但后台从启动起持续写入内存缓冲；首次打开会全量补齐。
 let activeTab = "connect";
@@ -209,9 +211,18 @@ function appliedFeaturesOff(st) {
 
 function setBackendBadge(alive) {
   logsBackendAlive = !!alive;
-  els.backendBadge.textContent = alive ? "后台运行中" : "后台未运行";
-  els.backendBadge.classList.toggle("online", !!alive);
+  els.backendBadge.textContent = "后台已断开";
   els.backendBadge.classList.toggle("offline", !alive);
+  els.backendBadge.classList.toggle("hidden", !!alive);
+}
+
+function setConnectHelpOpen(open, restoreFocus = false) {
+  if (!els.connectHelpBtn || !els.connectHelpPopover) return;
+  connectHelpOpen = !!open;
+  els.connectHelpPopover.classList.toggle("hidden", !connectHelpOpen);
+  els.connectHelpBtn.setAttribute("aria-expanded", connectHelpOpen ? "true" : "false");
+  els.connectHelpBtn.classList.toggle("active", connectHelpOpen);
+  if (!connectHelpOpen && restoreFocus) els.connectHelpBtn.focus();
 }
 
 async function refreshState(silent = false) {
@@ -329,7 +340,7 @@ function renderFeatureControls() {
     text = "有未保存的更改";
     tone = "dirty";
   } else if (!state || !state.backendAlive) {
-    text = "已保存；后台当前未运行，下次启动 BorrowMic.exe 时按此配置生效。";
+    text = "已保存；后台已断开，下次启动 BorrowMic.exe 时按此配置生效。";
     tone = "muted";
   } else {
     const saved = featureValuesOfState(state);
@@ -360,8 +371,8 @@ function renderSession() {
   let uiState = s.state;
 
   if (!state.backendAlive) {
-    title = "后台未运行";
-    detail = "请先启动 BorrowMic.exe，再在此选择设备";
+    title = "后台已断开";
+    detail = "后台进程已退出，请重新运行 BorrowMic.exe 后再选择设备";
     uiState = "offline";
   } else if (s.state === "running") {
     title = "使用中：" + name + (connLabel ? "（" + connLabel + "）" : "");
@@ -395,6 +406,7 @@ function renderSession() {
 
 function switchTab(tab) {
   if (!els.panels[tab]) return;
+  if (tab !== "connect") setConnectHelpOpen(false);
   activeTab = tab;
   for (const btn of els.tabs) {
     const on = btn.dataset.tab === tab;
@@ -460,7 +472,6 @@ function startLogs() {
     els.logsView.replaceChildren();
     logsLastSeq = 0;
     logsInstance = "";
-    els.logsSubtitle.textContent = "正在加载后台日志…";
   }
   if (!logsTimer) {
     pollLogs();
@@ -514,7 +525,6 @@ async function pollLogs() {
         logsInstance = res.instance;
         logsLastSeq = 0;
         els.logsView.replaceChildren();
-        els.logsSubtitle.textContent = "后台已重启，正在重新加载日志…";
         logsPolling = false;
         setTimeout(pollLogs, 0);
         return;
@@ -526,12 +536,10 @@ async function pollLogs() {
       if (typeof res.last === "number" && res.last > logsLastSeq) {
         logsLastSeq = res.last;
       }
-      els.logsSubtitle.textContent = "后台持续在内存中记录日志（最近约 2000 行）；本标签页打开时每 1.5 秒增量刷新。";
     } else {
-      const msg = (res && res.message) || "借麦后台未运行。请先启动 BorrowMic.exe，再打开本窗口查看日志。";
+      const msg = (res && res.message) || "后台已断开，请重新运行 BorrowMic.exe 后再查看日志。";
       els.logsStatus.textContent = msg;
       els.logsStatus.classList.remove("hidden");
-      els.logsSubtitle.textContent = "后台未运行，暂无可读取的日志。";
     }
   } catch (e) {
     setBackendBadge(false);
@@ -679,7 +687,7 @@ function deviceRow(d) {
   } else if (connectBusy) {
     connectBtn.title = "正在连接其他设备，请稍候";
   } else if (!state.backendAlive) {
-    connectBtn.title = "借麦后台未运行";
+    connectBtn.title = "借麦后台已断开";
   } else if (featuresOff) {
     connectBtn.title = "所有功能均已关闭，请先在「功能」页开启至少一项功能并保存";
   } else {
@@ -702,7 +710,7 @@ function deviceRow(d) {
     delBtn.className = "btn danger small";
     delBtn.textContent = "删除";
     delBtn.disabled = !!d.active || disconnectBusy;
-    if (d.active) delBtn.title = "请先点击页面顶部“断开所有”后再删除";
+    if (d.active) delBtn.title = "请先点击“断开所有”按钮后再删除";
     delBtn.addEventListener("click", () => deleteDevice(d));
     actions.appendChild(delBtn);
   }
@@ -714,7 +722,7 @@ function deviceRow(d) {
 async function connectSavedDevice(d) {
   if (connectRequestBusy || !state) return;
   if (!state.backendAlive) {
-    toast("借麦后台未运行，请先启动 BorrowMic.exe", true);
+    toast("后台已断开，请重新运行 BorrowMic.exe", true);
     return;
   }
   if (appliedFeaturesOff(state)) {
@@ -867,6 +875,7 @@ function onDeleteDialogKeydown(ev) {
 
 function openDeleteDialog(d) {
   if (!els.deleteBackdrop || deleteDialogDevice) return;
+  setConnectHelpOpen(false);
   const info = describeDeleteDevice(d);
   deleteDialogDevice = d;
   deleteDialogBusy = false;
@@ -1109,6 +1118,20 @@ els.refreshBtn.addEventListener("click", async () => {
   await refreshState();
   toast("已刷新");
 });
+els.connectHelpBtn.addEventListener("click", () => {
+  setConnectHelpOpen(!connectHelpOpen);
+});
+document.addEventListener("click", (ev) => {
+  if (!connectHelpOpen) return;
+  if (els.connectHelpBtn.contains(ev.target) || els.connectHelpPopover.contains(ev.target)) return;
+  setConnectHelpOpen(false);
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && connectHelpOpen) {
+    ev.preventDefault();
+    setConnectHelpOpen(false, true);
+  }
+});
 els.disconnectAll.addEventListener("click", onDisconnectAll);
 els.deleteCancel.addEventListener("click", () => {
   if (!deleteDialogBusy) closeDeleteDialog(true);
@@ -1127,7 +1150,7 @@ els.deleteBackdrop.addEventListener("click", (ev) => {
 });
 els.logsClear.addEventListener("click", () => {
   els.logsView.replaceChildren();
-  els.logsSubtitle.textContent = "已清空当前显示；新日志会继续追加。";
+  toast("已清空当前显示");
 });
 
 async function loadInitialState() {
