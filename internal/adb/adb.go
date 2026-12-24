@@ -33,6 +33,11 @@ const (
 	reconnectServerRestartTimeout   = 5 * time.Second
 	reconnectServerRestartMinLeft   = 5 * time.Second
 	adbConnectTimeout               = 5 * time.Second
+	wirelessCandidateConnectTimeout = 2 * time.Second
+	startupCandidateVerifyTimeout   = 1500 * time.Millisecond
+	startupCandidateWait            = 2 * time.Second
+	startupSavedRetryInterval       = 5 * time.Second
+	startupUnhealthyRecheckInterval = 2 * time.Second
 	adbGetpropTimeout               = 3 * time.Second
 	adbDevicesTimeout               = 3 * time.Second
 	adbMdnsTimeout                  = 3 * time.Second
@@ -238,14 +243,78 @@ func tryConnectWirelessContext(parent context.Context, adbPath, addr string, cfg
 	return true
 }
 
-func onlineWirelessCount(devices []Device) int {
-	onlineWireless := 0
-	for _, d := range devices {
-		if d.State == "device" && d.Wireless {
-			onlineWireless++
+// savedWirelessRecordFor 查找某个连接地址或标识对应的已保存无线记录。
+func savedWirelessRecordFor(cfg *config.Config, address string) (config.PairedDevice, bool) {
+	if cfg == nil || strings.TrimSpace(address) == "" {
+		return config.PairedDevice{}, false
+	}
+	addr := strings.TrimSpace(address)
+	for _, d := range cfg.PairedDevices {
+		if strings.EqualFold(strings.TrimSpace(d.Address), addr) || strings.EqualFold(strings.TrimSpace(d.ID), addr) {
+			return d, true
 		}
 	}
-	return onlineWireless
+	return config.PairedDevice{}, false
+}
+
+// waitHealthyWirelessCandidate 在启动自动连接/首次连接时等待刚 connect 的候选真正可见并响应 getprop。
+// 只有 SDK>0 的设备才算健康；若提供了目标记录或设备序列号能对应到存档，还必须通过身份匹配。
+// unhealthy 记录已知无响应/不匹配的旧 transport，避免反复探测它们。
+func waitHealthyWirelessCandidate(ctx context.Context, adbPath, addr string, expected *config.PairedDevice, cfg *config.Config, unhealthy map[string]bool) (*Device, DeviceInfo, bool) {
+	deadline := time.Now().Add(startupCandidateWait)
+	checked := map[string]bool{}
+	for {
+		if ctx.Err() != nil {
+			return nil, DeviceInfo{}, false
+		}
+		devices := GetDevicesContext(ctx, adbPath)
+		var ordered []Device
+		// 优先检查目标地址本身，其次检查新出现的健康无线设备（真实 ADB 可能显示 mDNS 服务名序列号）。
+		for _, d := range devices {
+			if d.State == "device" && d.Wireless && d.Serial == addr {
+				ordered = append(ordered, d)
+				break
+			}
+		}
+		for _, d := range devices {
+			if d.State == "device" && d.Wireless && d.Serial != addr && !unhealthy[d.Serial] {
+				ordered = append(ordered, d)
+			}
+		}
+		for _, d := range ordered {
+			if checked[d.Serial] {
+				continue
+			}
+			checked[d.Serial] = true
+			info := getDeviceInfoWithTimeout(ctx, adbPath, d, startupCandidateVerifyTimeout)
+			if ctx.Err() != nil {
+				return nil, DeviceInfo{}, false
+			}
+			if info.SDK <= 0 {
+				unhealthy[d.Serial] = true
+				continue
+			}
+			if expected != nil {
+				if !SavedDeviceMatches(*expected, d, info) {
+					unhealthy[d.Serial] = true
+					continue
+				}
+			} else if rec, ok := savedWirelessRecordFor(cfg, d.Serial); ok && !SavedDeviceMatches(rec, d, info) {
+				unhealthy[d.Serial] = true
+				continue
+			}
+			return &d, info, true
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-time.After(150 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, DeviceInfo{}, false
+		}
+	}
+	return nil, DeviceInfo{}, false
 }
 
 func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address string, waitSec int, cfg *config.Config, con *console.Console) (*Device, error) {
@@ -265,10 +334,21 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 		return strings.TrimSpace(cfg.LastSerial)
 	}
 	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
-	triedSaved := false
 	var lastAddressAttempt time.Time
 	var lastDiscovery time.Time
+	var lastSavedAttempt time.Time
+	mdnsAttempted := false
+	lastMdnsTry := map[string]time.Time{}
+	unhealthyRecheck := map[string]time.Time{}
+	healthyVerifyAt := map[string]time.Time{}
 	notice := ""
+
+	markUnhealthyCooldown := func(m map[string]bool) {
+		until := time.Now().Add(startupUnhealthyRecheckInterval)
+		for serial := range m {
+			unhealthyRecheck[serial] = until
+		}
+	}
 
 	for {
 		if ctx.Err() != nil {
@@ -279,35 +359,140 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 			_ = tryConnectWirelessContext(ctx, adbPath, address, cfg)
 		}
 		devices := GetDevicesContext(ctx, adbPath)
-		if mode != "Usb" && address == "" && requestedSerial == "" {
-			onlineWireless := onlineWirelessCount(devices)
-			if onlineWireless == 0 {
-				connectedSaved := false
-				if !triedSaved && savedWireless() != "" {
-					triedSaved = true
-					if tryConnectWirelessContext(ctx, adbPath, savedWireless(), cfg) {
-						connectedSaved = true
-						lastDiscovery = time.Now()
-						devices = GetDevicesContext(ctx, adbPath)
-						onlineWireless = onlineWirelessCount(devices)
-					}
+		healthyWireless := map[string]bool{}
+		unhealthyWireless := map[string]bool{}
+		if mode != "Usb" {
+			checkNow := time.Now()
+			// 只把真正响应 getprop（SDK>0）且身份与存档不冲突的无线设备视为在线，过滤半开/陈旧 transport。
+			for _, d := range devices {
+				if d.State != "device" || !d.Wireless {
+					continue
 				}
-				if !connectedSaved && onlineWireless == 0 && time.Since(lastDiscovery) >= discoveryInterval {
-					lastDiscovery = time.Now()
-					mdnsCtx, cancel := context.WithTimeout(ctx, adbMdnsTimeout)
-					candidates := prioritizeMdnsCandidates(findMdnsCandidatesContext(mdnsCtx, adbPath), address)
-					cancel()
-					attempts := 0
-					for _, cand := range candidates {
-						if attempts >= maxMdnsConnectAttempts || ctx.Err() != nil {
-							break
+				if until, ok := unhealthyRecheck[d.Serial]; ok && checkNow.Before(until) {
+					unhealthyWireless[d.Serial] = true
+					continue
+				}
+				if checkedAt, ok := healthyVerifyAt[d.Serial]; ok && checkNow.Sub(checkedAt) < startupUnhealthyRecheckInterval {
+					delete(unhealthyRecheck, d.Serial)
+					healthyWireless[d.Serial] = true
+					continue
+				}
+				info := getDeviceInfoWithTimeout(ctx, adbPath, d, startupCandidateVerifyTimeout)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if info.SDK <= 0 {
+					unhealthyWireless[d.Serial] = true
+					delete(healthyVerifyAt, d.Serial)
+					unhealthyRecheck[d.Serial] = checkNow.Add(startupUnhealthyRecheckInterval)
+					if notice != "stale" {
+						notice = "stale"
+						if con != nil {
+							con.Warn("发现无响应的无线 ADB 设备（可能连接已失效），已跳过并继续寻找可用设备……")
 						}
-						if cand != savedWireless() {
-							attempts++
-							_ = tryConnectWirelessContext(ctx, adbPath, cand, cfg)
-						}
+					}
+					continue
+				}
+				if rec, ok := savedWirelessRecordFor(cfg, d.Serial); ok && !SavedDeviceMatches(rec, d, info) {
+					unhealthyWireless[d.Serial] = true
+					delete(healthyVerifyAt, d.Serial)
+					unhealthyRecheck[d.Serial] = checkNow.Add(startupUnhealthyRecheckInterval)
+					continue
+				}
+				delete(unhealthyRecheck, d.Serial)
+				healthyVerifyAt[d.Serial] = checkNow
+				healthyWireless[d.Serial] = true
+			}
+		}
+		if mode != "Usb" && address == "" && requestedSerial == "" && len(healthyWireless) == 0 {
+			now := time.Now()
+			// 启动自动连接：先以 mDNS 为主路径发现当前无线调试端口。
+			if lastDiscovery.IsZero() || now.Sub(lastDiscovery) >= discoveryInterval {
+				lastDiscovery = now
+				mdnsAttempted = true
+				mdnsCtx, cancel := context.WithTimeout(ctx, adbMdnsTimeout)
+				candidates := prioritizeMdnsCandidates(findMdnsCandidatesContext(mdnsCtx, adbPath), savedWireless())
+				cancel()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				attempts := 0
+				for _, cand := range candidates {
+					if attempts >= maxMdnsConnectAttempts || ctx.Err() != nil {
+						break
+					}
+					if cand == "" {
+						continue
+					}
+					if last, ok := lastMdnsTry[cand]; ok && now.Sub(last) < discoveryInterval {
+						continue
+					}
+					lastMdnsTry[cand] = now
+					attempts++
+					fresh, already := connectWirelessOutcomeWithTimeout(ctx, adbPath, cand, wirelessCandidateConnectTimeout)
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if !fresh && !already {
+						continue
+					}
+					if already && unhealthyWireless[cand] {
+						// 已知半开的旧地址返回 already connected，不能当作新连接成功，直接尝试下一个候选。
+						continue
+					}
+					var expected *config.PairedDevice
+					if rec, ok := savedWirelessRecordFor(cfg, cand); ok {
+						expected = &rec
+					}
+					dev, _, ok := waitHealthyWirelessCandidate(ctx, adbPath, cand, expected, cfg, unhealthyWireless)
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if !ok {
+						markUnhealthyCooldown(unhealthyWireless)
+						continue
+					}
+					if cfg != nil {
+						cfg.LastWirelessAddress = cand
 					}
 					devices = GetDevicesContext(ctx, adbPath)
+					healthyWireless[dev.Serial] = true
+					break
+				}
+			}
+			// mDNS 没有产出可验收候选后，保存的旧地址才作为低频兜底。
+			if len(healthyWireless) == 0 && mdnsAttempted && savedWireless() != "" {
+				addr := savedWireless()
+				now = time.Now()
+				triedAsMdnsRecently := false
+				if last, ok := lastMdnsTry[addr]; ok && now.Sub(last) < startupSavedRetryInterval {
+					triedAsMdnsRecently = true
+				}
+				if !triedAsMdnsRecently && (lastSavedAttempt.IsZero() || now.Sub(lastSavedAttempt) >= startupSavedRetryInterval) {
+					lastSavedAttempt = now
+					fresh, already := connectWirelessOutcomeWithTimeout(ctx, adbPath, addr, wirelessCandidateConnectTimeout)
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if fresh || already {
+						var expected *config.PairedDevice
+						if rec, ok := savedWirelessRecordFor(cfg, addr); ok {
+							expected = &rec
+						}
+						dev, _, ok := waitHealthyWirelessCandidate(ctx, adbPath, addr, expected, cfg, unhealthyWireless)
+						if ctx.Err() != nil {
+							return nil, ctx.Err()
+						}
+						if ok {
+							if cfg != nil {
+								cfg.LastWirelessAddress = addr
+							}
+							devices = GetDevicesContext(ctx, adbPath)
+							healthyWireless[dev.Serial] = true
+						} else {
+							markUnhealthyCooldown(unhealthyWireless)
+						}
+					}
 				}
 			}
 		}
@@ -324,6 +509,9 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 				continue
 			}
 			if mode == "Wireless" && !d.Wireless {
+				continue
+			}
+			if d.Wireless && !healthyWireless[d.Serial] {
 				continue
 			}
 			ready = append(ready, d)

@@ -246,6 +246,51 @@ func TestDesktopSessionConnectFailureStaysIdleAndDisconnectAllStopsMock(t *testi
 	}
 }
 
+func TestDesktopSessionConnectSavedHalfOpenFallsBackToMdnsMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.ClipboardSync = false
+	oldAddr := "192.168.50.3:40002"
+	newAddr := "192.168.50.3:40003"
+	newSerial := "adb-b-new._adb-tls-connect._tcp"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-B", Name: "手机B", Model: "MockPhone 2206123SC", Address: oldAddr,
+	}}
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "getprop-bad-serials.txt", oldAddr+"\n")
+	m.write(t, "connect-already.txt", oldAddr)
+	m.write(t, "connect-serial.txt", newSerial+"\n")
+	m.write(t, "serialno-map.txt", oldAddr+"=SN-OTHER\n"+newSerial+"=SN-B\n")
+	m.write(t, "mdns.txt", "")
+	m.write(t, "scrcpy-modes.txt", "sleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 4, 1)
+
+	waitDesktopState(t, rt.mgr, 6*time.Second, "启动自动连接失败后 idle", func(st uibridge.SessionState) bool {
+		return st.State == "idle" && st.Message != ""
+	})
+	// 手动点击已保存设备：旧地址 connect 返回 already 且当前 transport 半开，
+	// 必须限时清理并继续尝试 mDNS 新端口，不能被旧地址长期阻塞。
+	m.write(t, "mdns.txt", "adb-b-new._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	if err := rt.mgr.RequestConnect(uibridge.ConnectRequest{
+		DeviceID: "SN-B", DeviceName: "手机B", Connection: "wireless", Address: oldAddr,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 8*time.Second, "旧地址半开时转用 mDNS 候选成功", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-B" && st.Serial == newSerial
+	})
+	calls := m.read("adb-calls.log")
+	if !strings.Contains(calls, "connect | "+oldAddr) || !strings.Contains(calls, "connect | "+newAddr) {
+		t.Fatalf("应先尝试旧地址再尝试 mDNS 新端口：\n%s", calls)
+	}
+	m.waitFor(t, 5*time.Second, func() bool {
+		return strings.Contains(m.read("scrcpy-calls.log"), newSerial)
+	}, "scrcpy 使用 mDNS 新端口设备")
+	if !strings.Contains(m.read("scrcpy-calls.log"), newSerial) {
+		t.Fatalf("scrcpy 应连接 mDNS 新端口设备：\n%s", m.read("scrcpy-calls.log"))
+	}
+}
+
 func TestDesktopSessionSwitchWirelessKeepsOneActiveMock(t *testing.T) {
 	m := setupMockRoot(t)
 	cfg := config.Default()

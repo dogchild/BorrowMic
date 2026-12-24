@@ -124,6 +124,9 @@ func TestSavedDeviceMatchesIdentity(t *testing.T) {
 	if SavedDeviceMatches(rec, Device{Serial: "192.168.8.4:38973", Wireless: true}, DeviceInfo{SDK: 0}) {
 		t.Error("SDK<=0 表示身份未确认")
 	}
+	if SavedDeviceMatches(rec, Device{Serial: "192.168.8.4:38973", Wireless: true, State: "device"}, DeviceInfo{SDK: 35, SerialNo: "SN-OTHER", Model: "2206123SC"}) {
+		t.Error("保存地址被另一台手机占用时不能仅凭地址误判为同一台")
+	}
 	addressRec := config.PairedDevice{Address: "192.168.8.4:38973"}
 	if !SavedDeviceMatches(addressRec, Device{Serial: "192.168.8.4:38973", Wireless: true}, DeviceInfo{SDK: 35}) {
 		t.Error("无硬件序列号的旧记录应按保存地址匹配")

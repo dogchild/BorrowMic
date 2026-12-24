@@ -436,7 +436,10 @@ func TestMainFlowReconnectDoesNotProbeStaleOldTransportMock(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
-	if time.Since(start) > 10*time.Second {
+	// 启动自动连接会优先用 mDNS 新端口并在成功后把新端口记为 LastWirelessAddress；
+	// WaitDeviceReconnect 保持不变，mDNS 候选与保存地址相同时按保存地址兜底规则约 5 秒后重试。
+	// 这里放宽总耗时上限以容纳该兜底等待，仍通过 getprop 次数断言确认没有探测陈旧的旧 transport。
+	if time.Since(start) > 15*time.Second {
 		t.Errorf("reconnect should not block on stale old transport, took %s", time.Since(start))
 	}
 	if !strings.Contains(res.out, "设备已重新连接："+newAddr+"，继续采音。") {
@@ -460,10 +463,11 @@ func TestMainFlowReconnectSavedAlreadyDoesNotStarveMdnsMock(t *testing.T) {
 	m.write(t, "connect-already.txt", oldAddr)
 	m.write(t, "connect-serial.txt", newAddr)
 	m.write(t, "stale-bad-serial.txt", oldAddr)
-	m.write(t, "getprop-delay-serials.txt", oldAddr+"=2200")
 	m.write(t, "serialno-map.txt", oldAddr+"=SN-A\n"+newAddr+"=SN-A\n")
 	m.write(t, "mdns.txt", "adb-mock-new._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
 	m.write(t, "mdns-delay-ms.txt", "6500")
+	// 启动时旧地址健康可响应，程序先使用旧 transport；scrcpy 以 stale-stuck-exit2 退出后
+	// 由 WaitDeviceReconnect 验证“旧地址 already connected 不能饿死 mDNS 新端口”的重连路径。
 	m.write(t, "scrcpy-modes.txt", "stale-stuck-exit2\nexit0\n")
 
 	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "12")
@@ -1010,7 +1014,7 @@ func TestAddressRetryWhileWaitingMock(t *testing.T) {
 	}
 }
 
-func TestSavedWirelessSkipsMdnsConnectMock(t *testing.T) {
+func TestStartupPrefersMdnsOverSavedWirelessMock(t *testing.T) {
 	m := setupMockRoot(t)
 	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(`{"VirtualPair":"Steam","LastWirelessAddress":"192.168.50.2:40000"}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -1024,11 +1028,69 @@ func TestSavedWirelessSkipsMdnsConnectMock(t *testing.T) {
 		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
 	calls := m.read("adb-calls.log")
-	if strings.Contains(calls, "connect | 192.168.50.2:40001") {
-		t.Errorf("saved wireless connect succeeded, must not probe mDNS candidate and risk duplicate transport:\n%s", calls)
+	if !strings.Contains(calls, "connect | 192.168.50.2:40001") {
+		t.Errorf("启动自动连接应优先尝试 mDNS 候选：\n%s", calls)
 	}
+	if strings.Contains(calls, "connect | 192.168.50.2:40000") {
+		t.Errorf("mDNS 已成功时不应再尝试保存的旧地址：\n%s", calls)
+	}
+	if !strings.Contains(m.read("scrcpy-calls.log"), "192.168.50.2:40001") {
+		t.Errorf("scrcpy 应使用 mDNS 新端口：\n%s", m.read("scrcpy-calls.log"))
+	}
+}
+
+func TestStartupFallsBackToSavedWirelessWhenMdnsEmptyMock(t *testing.T) {
+	m := setupMockRoot(t)
+	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(`{"VirtualPair":"Steam","LastWirelessAddress":"192.168.50.2:40000"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.write(t, "devices.txt", "")
+	m.write(t, "mdns.txt", "")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	calls := m.read("adb-calls.log")
 	if !strings.Contains(calls, "connect | 192.168.50.2:40000") {
-		t.Errorf("expected saved wireless connect:\n%s", calls)
+		t.Errorf("mDNS 无候选时应回退尝试保存的旧地址：\n%s", calls)
+	}
+}
+
+func TestStartupSkipsHalfOpenWirelessAndUsesMdnsMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(`{"VirtualPair":"Steam","LastWirelessAddress":"`+oldAddr+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "getprop-bad-serials.txt", oldAddr+"\n")
+	m.write(t, "mdns.txt", "adb-mock._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	calls := m.read("adb-calls.log")
+	if !strings.Contains(calls, "connect | "+newAddr) {
+		t.Errorf("应跳过半开旧 transport 并连接 mDNS 新端口：\n%s", calls)
+	}
+	if strings.Contains(calls, "connect | "+oldAddr) {
+		t.Errorf("已知无响应的旧地址不应再尝试 connect：\n%s", calls)
+	}
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.TrimSpace(line) == "disconnect" {
+			t.Errorf("自动选择阶段不应调用 adb disconnect：\n%s", calls)
+		}
+	}
+	if !strings.Contains(res.out, "无响应的无线 ADB 设备") {
+		t.Errorf("缺少半开 transport 告警：\n%s", res.out)
+	}
+	if !strings.Contains(m.read("scrcpy-calls.log"), newAddr) {
+		t.Errorf("scrcpy 应连接 mDNS 新端口：\n%s", m.read("scrcpy-calls.log"))
 	}
 }
 

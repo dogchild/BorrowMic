@@ -33,6 +33,8 @@ func DisconnectAll(ctx context.Context, adbPath string) error {
 }
 
 // SavedDeviceMatches 用实时 getprop 身份信息判断在线设备是否就是某条已保存无线记录。
+// 已保存硬件序列号（非 IP:端口）的记录必须与 getprop 硬件序列号一致；只有旧式仅地址/地址型 ID
+// 的记录才允许按当前连接地址或型号兼容匹配，避免旧地址被另一台手机占用时误判为同一台。
 func SavedDeviceMatches(rec config.PairedDevice, dev Device, info DeviceInfo) bool {
 	if !dev.Wireless || info.SDK <= 0 {
 		return false
@@ -41,6 +43,15 @@ func SavedDeviceMatches(rec config.PairedDevice, dev Device, info DeviceInfo) bo
 	addr := strings.TrimSpace(rec.Address)
 	sn := strings.TrimSpace(info.SerialNo)
 	devSerial := strings.TrimSpace(dev.Serial)
+	if id != "" && !IsIPPortSerial(id) {
+		if sn != "" {
+			return strings.EqualFold(sn, id)
+		}
+		return devSerial != "" && strings.EqualFold(devSerial, id)
+	}
+	if addr != "" && strings.EqualFold(devSerial, addr) {
+		return true
+	}
 	if id != "" {
 		if sn != "" && strings.EqualFold(sn, id) {
 			return true
@@ -48,14 +59,11 @@ func SavedDeviceMatches(rec config.PairedDevice, dev Device, info DeviceInfo) bo
 		if strings.EqualFold(devSerial, id) {
 			return true
 		}
-	}
-	if addr != "" && strings.EqualFold(devSerial, addr) {
-		return true
-	}
-	// 仅兼容旧的“地址作为 ID”记录：端口变化后允许以型号辅助匹配。
-	if id != "" && IsIPPortSerial(id) && strings.TrimSpace(rec.Model) != "" && info.Model != "" &&
-		strings.EqualFold(strings.TrimSpace(rec.Model), strings.TrimSpace(info.Model)) {
-		return true
+		// 仅兼容旧的“地址作为 ID”记录：端口变化后允许以型号辅助匹配。
+		if IsIPPortSerial(id) && strings.TrimSpace(rec.Model) != "" && info.Model != "" &&
+			strings.EqualFold(strings.TrimSpace(rec.Model), strings.TrimSpace(info.Model)) {
+			return true
+		}
 	}
 	return false
 }
@@ -102,13 +110,14 @@ func ConnectSavedWireless(ctx context.Context, adbPath string, rec config.Paired
 	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
 
 	var (
-		lastSavedAttempt time.Time
-		lastDiscovery    time.Time
-		activeCandidate  string
-		activeSince      time.Time
-		savedAddrBad     bool
-		lastProbe        = map[string]time.Time{}
-		lastMdnsTry      = map[string]time.Time{}
+		lastSavedAttempt   time.Time
+		lastDiscovery      time.Time
+		activeCandidate    string
+		activeSince        time.Time
+		activeCandidateBad bool
+		savedAddrBad       bool
+		lastProbe          = map[string]time.Time{}
+		lastMdnsTry        = map[string]time.Time{}
 	)
 
 	for {
@@ -126,12 +135,15 @@ func ConnectSavedWireless(ctx context.Context, adbPath string, rec config.Paired
 				continue
 			}
 			lastProbe[d.Serial] = time.Now()
-			info := getDeviceInfoContext(ctx, adbPath, d)
+			info := getDeviceInfoWithTimeout(ctx, adbPath, d, reconnectCandidateVerifyTimeout)
 			if ctx.Err() != nil {
 				return nil, DeviceInfo{}, "", ctx.Err()
 			}
 			if info.SDK <= 0 {
-				// 身份暂时读取失败时不清理，等待下轮重试。
+				// 身份读取失败/超时：视为半开或残留 transport，继续等待或换候选；不能仅凭 device 状态返回。
+				if d.Serial == activeCandidate {
+					activeCandidateBad = true
+				}
 				continue
 			}
 			if SavedDeviceMatches(rec, d, info) {
@@ -157,6 +169,7 @@ func ConnectSavedWireless(ctx context.Context, adbPath string, rec config.Paired
 			}
 			_ = DisconnectAll(ctx, adbPath)
 			activeCandidate = ""
+			activeCandidateBad = false
 			lastProbe = map[string]time.Time{}
 			if time.Now().After(deadline) {
 				break
@@ -166,17 +179,27 @@ func ConnectSavedWireless(ctx context.Context, adbPath string, rec config.Paired
 			}
 			continue
 		}
-		if activeCandidate != "" && time.Since(activeSince) > 2*time.Second {
-			// 连接命令成功但设备迟迟没有以可用身份出现，清理掉再换候选。
+		if activeCandidate != "" && (time.Since(activeSince) > 2*time.Second || (activeCandidateBad && time.Since(activeSince) >= 700*time.Millisecond)) {
+			// 连接命令成功但设备迟迟没有以可用身份出现（半开 transport/旧地址 already connected），
+			// 清理候选并放弃该保存地址，随后继续尝试 mDNS，避免被旧地址无限拖住。
 			_ = DisconnectAll(ctx, adbPath)
+			if activeCandidate == savedAddr {
+				savedAddrBad = true
+			}
 			activeCandidate = ""
+			activeCandidateBad = false
 			lastProbe = map[string]time.Time{}
 		}
 		if activeCandidate == "" {
 			if savedAddr != "" && !savedAddrBad && (lastSavedAttempt.IsZero() || time.Since(lastSavedAttempt) >= addressRetryInterval) {
 				lastSavedAttempt = time.Now()
-				if connectWirelessRaw(ctx, adbPath, savedAddr) {
+				fresh, already := connectWirelessOutcomeWithTimeout(ctx, adbPath, savedAddr, wirelessCandidateConnectTimeout)
+				if ctx.Err() != nil {
+					return nil, DeviceInfo{}, "", ctx.Err()
+				}
+				if fresh || already {
 					activeCandidate = savedAddr
+					activeCandidateBad = false
 					activeSince = time.Now()
 					if !waitContext(ctx, 150*time.Millisecond) {
 						return nil, DeviceInfo{}, "", ctx.Err()
@@ -203,13 +226,15 @@ func ConnectSavedWireless(ctx context.Context, adbPath string, rec config.Paired
 					}
 					lastMdnsTry[addr] = time.Now()
 					attempted++
-					if connectWirelessRaw(ctx, adbPath, addr) {
-						activeCandidate = addr
-						activeSince = time.Now()
-						break
-					}
+					fresh, already := connectWirelessOutcomeWithTimeout(ctx, adbPath, addr, wirelessCandidateConnectTimeout)
 					if ctx.Err() != nil {
 						return nil, DeviceInfo{}, "", ctx.Err()
+					}
+					if fresh || already {
+						activeCandidate = addr
+						activeCandidateBad = false
+						activeSince = time.Now()
+						break
 					}
 				}
 				if activeCandidate != "" {
