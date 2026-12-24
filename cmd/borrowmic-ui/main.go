@@ -90,7 +90,10 @@ func main() {
 				w := win
 				winMu.RUnlock()
 				if w != nil {
-					w.Restore()
+					// 只还原被最小化的窗口；不能用 Restore()，它会把已最大化的窗口降级为普通窗口。
+					if w.IsMinimised() {
+						w.UnMinimise()
+					}
 					w.Show()
 					w.Focus()
 				}

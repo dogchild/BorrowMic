@@ -103,6 +103,7 @@ let stateRefreshing = false;
 let stateRefreshed = false;
 let stateRefreshQueued = false;
 let stateRefreshQueuedSilent = true;
+let stateRefreshPromise = null;
 let lastDevicesKey = "";
 let lastRenderKey = "";
 
@@ -229,31 +230,35 @@ async function refreshState(silent = false) {
   if (stateRefreshing) {
     stateRefreshQueued = true;
     if (!silent) stateRefreshQueuedSilent = false;
-    return;
+    return stateRefreshPromise || Promise.resolve();
   }
   stateRefreshing = true;
-  try {
-    const st = await UIService.GetState();
-    state = st;
-    stateRefreshed = true;
-    pairStatus = normalizePair(st.pair);
-    if (isActive(pairStatus.state) || pairStatus.state === "need_connect") {
-      pairPanelOpen = true;
-      connectMode = pairStatus.state === "need_connect" || connectMode;
+  stateRefreshPromise = (async () => {
+    try {
+      const st = await UIService.GetState();
+      state = st;
+      stateRefreshed = true;
+      pairStatus = normalizePair(st.pair);
+      if (isActive(pairStatus.state) || pairStatus.state === "need_connect") {
+        pairPanelOpen = true;
+        connectMode = pairStatus.state === "need_connect" || connectMode;
+      }
+      setBackendBadge(!!st.backendAlive);
+      render();
+    } catch (e) {
+      if (!silent) toast("读取设置失败：" + errText(e), true);
+    } finally {
+      stateRefreshing = false;
     }
-    setBackendBadge(!!st.backendAlive);
-    render();
-  } catch (e) {
-    if (!silent) toast("读取设置失败：" + errText(e), true);
-  } finally {
-    stateRefreshing = false;
+    // 刷新期间排队的请求必须等它真正完成后才让 await 的调用方继续（例如删除后恢复焦点要等列表重建完）。
     if (stateRefreshQueued) {
       const nextSilent = stateRefreshQueuedSilent;
       stateRefreshQueued = false;
       stateRefreshQueuedSilent = true;
-      refreshState(nextSilent);
+      await refreshState(nextSilent);
     }
-  }
+  })();
+  return stateRefreshPromise;
 }
 
 function renderKey() {
