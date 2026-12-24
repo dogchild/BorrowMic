@@ -50,10 +50,18 @@ const els = {
   logsStatus: $("logs-status"),
   logsView: $("logs-view"),
   toast: $("toast"),
+  app: document.querySelector(".app"),
   titlebar: document.querySelector(".titlebar"),
   winMin: $("win-min"),
   winMax: $("win-max"),
   winClose: $("win-close"),
+  deleteBackdrop: $("delete-backdrop"),
+  deleteDialog: $("delete-dialog"),
+  deleteModel: $("delete-device-model"),
+  deleteSerial: $("delete-device-serial"),
+  deleteAddress: $("delete-device-address"),
+  deleteCancel: $("delete-cancel"),
+  deleteConfirm: $("delete-confirm"),
 };
 
 const ACTIVE_STATES = ["pairing", "discovering", "connecting"];
@@ -75,6 +83,10 @@ let featureBaseline = { mic: true, clip: true, tray: false };
 let connectRequestBusy = false;
 let disconnectBusy = false;
 let toastTimer = 0;
+let deleteDialogDevice = null;
+let deleteDialogBusy = false;
+let deleteDialogPrevFocus = null;
+let deleteBackdropArmed = false;
 
 // 多 Tab：日志 Tab 懒加载显示，但后台从启动起持续写入内存缓冲；首次打开会全量补齐。
 let activeTab = "connect";
@@ -785,19 +797,123 @@ async function setDefaultDevice(d) {
   }
 }
 
-async function deleteDevice(d) {
-  const label = d.name || d.model || d.address;
-  const ok = window.confirm(
-    "确定删除已保存的无线手机“" + label + "”吗？\n\n删除后需要重新配对才能自动连接；手机上的配对记录不受影响。"
-  );
-  if (!ok) return;
+function describeDeleteDevice(d) {
+  const rawAddress = (d.address || "").trim();
+  const id = (d.id || "").trim();
+  const address = rawAddress || (id.includes(":") ? id : "");
+  const serial = id && id !== address ? id : "";
+  const name = (d.name || "").trim();
+  const model = (d.model || "").trim() || (name && name !== address && name !== serial ? name : "");
+  return {
+    model: model || "型号未记录",
+    serial: serial ? "序列号 " + serial : "序列号未记录",
+    address: address || "暂无连接地址",
+    hasModel: !!model,
+    hasSerial: !!serial,
+  };
+}
+
+function restoreDeleteDialogFocus(prev) {
+  if (prev && prev.isConnected) {
+    prev.focus();
+    return;
+  }
+  if (els.refreshBtn) els.refreshBtn.focus();
+}
+
+function closeDeleteDialog(restoreFocus = true) {
+  els.deleteBackdrop.classList.add("hidden");
+  if (els.app) els.app.inert = false;
+  document.removeEventListener("keydown", onDeleteDialogKeydown, true);
+  const prev = deleteDialogPrevFocus;
+  deleteDialogPrevFocus = null;
+  deleteDialogDevice = null;
+  deleteDialogBusy = false;
+  deleteBackdropArmed = false;
+  els.deleteConfirm.disabled = false;
+  els.deleteCancel.disabled = false;
+  els.deleteConfirm.textContent = "删除设备";
+  if (restoreFocus) restoreDeleteDialogFocus(prev);
+  return prev;
+}
+
+function onDeleteDialogKeydown(ev) {
+  if (!deleteDialogDevice) return;
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!deleteDialogBusy) closeDeleteDialog(true);
+    return;
+  }
+  if (ev.key !== "Tab") return;
+  const focusables = [els.deleteCancel, els.deleteConfirm].filter((b) => !b.disabled);
+  if (focusables.length === 0) {
+    ev.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  if (ev.shiftKey) {
+    if (active === first || !els.deleteDialog.contains(active)) {
+      ev.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !els.deleteDialog.contains(active)) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
+function openDeleteDialog(d) {
+  if (!els.deleteBackdrop || deleteDialogDevice) return;
+  const info = describeDeleteDevice(d);
+  deleteDialogDevice = d;
+  deleteDialogBusy = false;
+  deleteBackdropArmed = false;
+  deleteDialogPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  els.deleteModel.textContent = info.model;
+  els.deleteSerial.textContent = info.serial;
+  els.deleteAddress.textContent = info.address;
+  els.deleteModel.classList.toggle("missing", !info.hasModel);
+  els.deleteSerial.classList.toggle("missing", !info.hasSerial);
+  els.deleteConfirm.disabled = false;
+  els.deleteCancel.disabled = false;
+  els.deleteConfirm.textContent = "删除设备";
+  els.deleteBackdrop.classList.remove("hidden");
+  if (els.app) els.app.inert = true;
+  document.addEventListener("keydown", onDeleteDialogKeydown, true);
+  els.deleteCancel.focus();
+}
+
+async function onConfirmDelete() {
+  if (deleteDialogBusy || !deleteDialogDevice) return;
+  const d = deleteDialogDevice;
+  const label = d.name || d.model || d.address || "手机";
+  deleteDialogBusy = true;
+  els.deleteConfirm.disabled = true;
+  els.deleteCancel.disabled = true;
+  els.deleteConfirm.textContent = "正在删除…";
   try {
     await UIService.DeleteDevice(d.id);
-    toast("已删除：" + label);
-    await refreshState();
   } catch (e) {
+    if (!deleteDialogDevice) return;
+    deleteDialogBusy = false;
+    els.deleteConfirm.disabled = false;
+    els.deleteCancel.disabled = false;
+    els.deleteConfirm.textContent = "删除设备";
+    els.deleteCancel.focus();
     toast("删除失败：" + errText(e), true);
+    return;
   }
+  const prev = closeDeleteDialog(false);
+  toast("已删除：" + label);
+  await refreshState();
+  restoreDeleteDialogFocus(prev);
+}
+
+function deleteDevice(d) {
+  openDeleteDialog(d);
 }
 
 function renderPair() {
@@ -994,6 +1110,21 @@ els.refreshBtn.addEventListener("click", async () => {
   toast("已刷新");
 });
 els.disconnectAll.addEventListener("click", onDisconnectAll);
+els.deleteCancel.addEventListener("click", () => {
+  if (!deleteDialogBusy) closeDeleteDialog(true);
+});
+els.deleteConfirm.addEventListener("click", onConfirmDelete);
+els.deleteBackdrop.addEventListener("mousedown", (ev) => {
+  deleteBackdropArmed = ev.button === 0 && ev.target === els.deleteBackdrop;
+});
+els.deleteBackdrop.addEventListener("mouseup", (ev) => {
+  if (ev.target !== els.deleteBackdrop) deleteBackdropArmed = false;
+});
+els.deleteBackdrop.addEventListener("click", (ev) => {
+  const shouldCancel = deleteBackdropArmed && ev.target === els.deleteBackdrop && !deleteDialogBusy;
+  deleteBackdropArmed = false;
+  if (shouldCancel) closeDeleteDialog(true);
+});
 els.logsClear.addEventListener("click", () => {
   els.logsView.replaceChildren();
   els.logsSubtitle.textContent = "已清空当前显示；新日志会继续追加。";

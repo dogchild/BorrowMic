@@ -355,6 +355,23 @@ html.window-maximised .window-icon-restore { display: block; }
   background: rgba(251, 113, 133, 0.16);
 }
 
+.btn.danger-solid {
+  border-color: transparent;
+  background: linear-gradient(135deg, #fb7185, #e11d48);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.28);
+}
+.btn.danger-solid:hover:not(:disabled) {
+  border-color: transparent;
+  background: linear-gradient(135deg, #fb8a9b, #ea2d55);
+  box-shadow: 0 6px 18px rgba(225, 29, 72, 0.38);
+}
+.btn.danger-solid:active:not(:disabled) {
+  background: linear-gradient(135deg, #f43f5e, #be123c);
+  box-shadow: 0 2px 8px rgba(225, 29, 72, 0.28);
+}
+.btn.danger-solid:disabled { box-shadow: none; }
+
 .btn.small { padding: 5px 11px; font-size: 12.5px; border-radius: 8px; }
 
 /* 会话状态栏 */
@@ -760,6 +777,80 @@ input[type="text"]::placeholder { color: #7f78a0; }
 .log-line.kind-error .log-text { color: var(--danger-text); }
 .log-line.kind-muted .log-text { color: #9c95bb; }
 .log-line.kind-info .log-text { color: #e4dffa; }
+
+/* 删除确认弹窗：置于 toast 之下、页面内容与自定义顶栏之上 */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 98;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(9, 6, 24, 0.64);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  --wails-draggable: no-drag;
+  animation: modal-fade-in 140ms ease-out;
+}
+.modal-backdrop, .modal-backdrop * { --wails-draggable: no-drag; }
+
+.confirm-modal {
+  width: min(420px, 100%);
+  padding: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  background:
+    radial-gradient(300px 170px at 0% 0%, rgba(251, 113, 133, 0.12), transparent 68%),
+    linear-gradient(180deg, rgba(43, 33, 78, 0.985), rgba(26, 21, 54, 0.985));
+  box-shadow: 0 24px 64px rgba(4, 2, 16, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: modal-rise-in 160ms ease-out;
+}
+
+.confirm-head { display: flex; align-items: flex-start; gap: 13px; }
+.confirm-icon {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+  color: var(--danger-text);
+  background: rgba(251, 113, 133, 0.13);
+  border: 1px solid rgba(251, 113, 133, 0.24);
+}
+.confirm-icon svg { width: 19px; height: 19px; display: block; }
+.confirm-heading { min-width: 0; }
+.confirm-heading h2 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; letter-spacing: 0.1px; }
+.confirm-desc { margin: 5px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.55; }
+
+.confirm-device {
+  margin-top: 15px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.035);
+}
+.confirm-device-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 9px; }
+.confirm-device-model { font-size: 14px; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
+.confirm-device-serial { font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; }
+.confirm-device-model.missing, .confirm-device-serial.missing { color: var(--text-3); font-weight: 500; }
+.confirm-device-address { margin-top: 4px; font-size: 12.5px; color: var(--text-2); letter-spacing: 0.1px; overflow-wrap: anywhere; }
+
+.confirm-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; }
+
+@keyframes modal-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modal-rise-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop, .confirm-modal { animation: none; }
+}
 
 /* Toast */
 .toast {

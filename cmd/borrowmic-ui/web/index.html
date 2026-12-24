@@ -202,6 +202,36 @@
     </div>
   </div>
 
+  <div id="delete-backdrop" class="modal-backdrop hidden">
+    <div id="delete-dialog" class="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-desc">
+      <div class="confirm-head">
+        <div class="confirm-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7h16"/>
+            <path d="M9 7V4.8h6V7"/>
+            <path d="M6.5 7l.8 12.2h9.4L17.5 7"/>
+            <path d="M10 11v5M14 11v5"/>
+          </svg>
+        </div>
+        <div class="confirm-heading">
+          <h2 id="delete-dialog-title">删除已保存的手机？</h2>
+          <p id="delete-dialog-desc" class="confirm-desc">删除后需要重新配对才能自动连接；手机上的配对记录不受影响。</p>
+        </div>
+      </div>
+      <div class="confirm-device">
+        <div class="confirm-device-line">
+          <span id="delete-device-model" class="confirm-device-model"></span>
+          <span id="delete-device-serial" class="confirm-device-serial"></span>
+        </div>
+        <div id="delete-device-address" class="confirm-device-address"></div>
+      </div>
+      <div class="confirm-actions">
+        <button id="delete-cancel" class="btn ghost" type="button">取消</button>
+        <button id="delete-confirm" class="btn danger-solid" type="button">删除设备</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <script type="module" src="./app.js"></script>
 </body>
