@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <title>借麦设置</title>
+  <style>html{background:#1a1532}</style>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -11,7 +13,7 @@
     <header class="topbar">
       <div class="brand">
         <img src="./icon.png" alt="" class="brand-icon">
-        <div>
+        <div class="brand-text">
           <h1>借麦设置</h1>
           <p>BorrowMic · 把手机当作电脑麦克风</p>
         </div>
@@ -35,7 +37,7 @@
 
         <section class="card">
           <div class="card-head">
-            <div>
+            <div class="card-head-text">
               <h2>手机连接</h2>
               <p class="hint">已保存的无线手机会一直保留（默认显示离线，确认在线后自动更新）；USB 有线设备只在插入时显示。同一时间只使用一台设备，点击“连接”会自动切换并断开其他连接。若在“功能”页将麦克风与剪贴板同步全部关闭，所有设备的“连接”按钮会禁用；顶部“断开所有”仍可用于清理无线连接。</p>
             </div>
@@ -44,6 +46,7 @@
 
           <div id="session-bar" class="session-bar" data-state="idle">
             <div class="session-info">
+              <span class="session-dot" aria-hidden="true"></span>
               <span id="session-spinner" class="spinner hidden"></span>
               <div class="session-text">
                 <div id="session-title" class="session-title">当前未使用设备</div>
@@ -60,11 +63,13 @@
           </div>
 
           <div id="pair-panel" class="pair-panel hidden">
-            <ol class="pair-steps">
-              <li>在手机上打开：<b>开发者选项 → 无线调试</b>，并保持在该页面。</li>
-              <li>点 <b>“使用配对码配对设备”</b>，手机会弹出配对地址（IP:端口）和 6 位配对码。</li>
-              <li>把地址和配对码填到下面，点击“开始配对”。</li>
-            </ol>
+            <div class="pair-guide">
+              <ol class="pair-steps">
+                <li>在手机上打开：<b>开发者选项 → 无线调试</b>，并保持在该页面。</li>
+                <li>点 <b>“使用配对码配对设备”</b>，手机会弹出配对地址（IP:端口）和 6 位配对码。</li>
+                <li>把地址和配对码填到下面，点击“开始配对”。</li>
+              </ol>
+            </div>
 
             <form id="pair-form" class="pair-form" autocomplete="off">
               <div class="field grow">
@@ -106,7 +111,7 @@
       <section id="panel-features" class="tab-panel hidden">
         <section class="card">
           <div class="card-head">
-            <div>
+            <div class="card-head-text">
               <h2>功能开关</h2>
               <p class="hint">勾选需要启用的功能，点击下方“保存”后立即生效，无需重启软件。</p>
             </div>
@@ -139,7 +144,7 @@
 
         <section class="card">
           <div class="card-head">
-            <div>
+            <div class="card-head-text">
               <h2>启动方式</h2>
               <p class="hint">控制启动 BorrowMic.exe 时的窗口行为；随上方“保存”一起保存，下次启动生效。</p>
             </div>
@@ -167,7 +172,7 @@
       <section id="panel-logs" class="tab-panel logs-panel hidden">
         <section class="card logs-card">
           <div class="card-head">
-            <div>
+            <div class="card-head-text">
               <h2>后台日志</h2>
               <p id="logs-subtitle" class="hint">后台从启动起持续在内存中记录日志（最近约 2000 行），打开本标签页时一次补齐并增量刷新。</p>
             </div>

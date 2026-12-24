@@ -97,11 +97,15 @@ func main() {
 	winMu.Lock()
 	win = wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "借麦设置",
-		Width:            860,
-		Height:           860,
-		DisableResize:    true,
-		BackgroundColour: application.NewRGB(245, 247, 251),
-		URL:              "/",
+		Width:            980,
+		Height:           720,
+		MinWidth:         860,
+		MinHeight:        600,
+		BackgroundColour: application.NewRGB(26, 21, 50),
+		Windows: application.WindowsWindow{
+			Theme: application.Dark,
+		},
+		URL: "/",
 	})
 	winMu.Unlock()
 
