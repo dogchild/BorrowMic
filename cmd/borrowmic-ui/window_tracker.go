@@ -242,16 +242,29 @@ func probeWindow(probe windowProbe) windowProbeState {
 
 // attachWindowTracker 安装窗口事件钩子：钩子同步执行且先于 Wails 默认关闭监听器，
 // 使关闭前能可靠抓取窗口最终位置与状态。
+// startMaximised 为 true 时窗口以 Hidden 方式创建（见 main.go），页面加载后先最大化再显示；
+// 若页面脚本异常导致运行时就绪事件不触发，则由 WebView 导航完成钩子兜底显示，避免窗口一直不可见。
 func attachWindowTracker(win *application.WebviewWindow, tracker *windowTracker, startMaximised bool) {
-	var maximiseOnce sync.Once
-	win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+	var revealOnce sync.Once
+	revealMaximised := func() {
+		revealOnce.Do(func() {
+			win.Maximise()
+			win.Show()
+		})
 		tracker.Arm()
+	}
+	win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 		if startMaximised {
-			maximiseOnce.Do(func() {
-				win.Maximise()
-			})
+			revealMaximised()
+			return
 		}
+		tracker.Arm()
 	})
+	if startMaximised {
+		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+			revealMaximised()
+		})
+	}
 	activityEvents := []events.WindowEventType{
 		events.Common.WindowDidMove,
 		events.Common.WindowDidResize,

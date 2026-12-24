@@ -122,6 +122,12 @@ func main() {
 		},
 		URL: "/",
 	}
+	if restore.Maximised {
+		// 不能用 StartState=WindowStateMaximised：Wails v3.1 会在最大化后按初始位置再调 setPosition，
+		// 把已最大化的窗口挪到 (X, Y) 导致错位。改为隐藏创建，由 attachWindowTracker 在页面加载后
+		// 先最大化再显示，既保持位置正确，也避免以普通尺寸闪现。
+		windowOptions.Hidden = true
+	}
 	if !restore.Centered {
 		windowOptions.InitialPosition = application.WindowXY
 		windowOptions.X = restore.X
