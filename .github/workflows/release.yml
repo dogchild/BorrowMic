@@ -54,8 +54,10 @@ jobs:
           $notes = @"
           BorrowMic（借麦）$version 发布版本。
 
+          > 2.0 重要提示（自 2.0.0 起）：无参数运行 BorrowMic.exe 不再进入旧版命令行交互模式，而是启动无窗口常驻后台 + 系统托盘并默认打开图形设置页；旧版命令行交互模式仅在显式参数下保留。升级前请先退出旧版后台，并使用同一目录下的 BorrowMic.exe 与 BorrowMicUI.exe（需要 Microsoft Edge WebView2 Runtime）；设置页依赖后台运行，后台未运行时启动 BorrowMicUI.exe 会直接退出。详见包内 README 与 Docs/使用说明.md。
+
           - 便携包（推荐）：BorrowMic-$version-win-x64-portable.zip，解压即用
-          - 单文件：BorrowMic.exe
+          - 两个程序：BorrowMic.exe（无窗口常驻后台：采音、剪贴板同步与系统托盘）与 BorrowMicUI.exe（图形设置页，需与 BorrowMic.exe 放在同一目录）
           - scrcpy 官方 Windows x64 便携包：$($lock.asset)，原样附带，许可见包内 LICENSE.txt
           - 校验和：SHA256SUMS.txt
           "@

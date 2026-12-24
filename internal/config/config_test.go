@@ -4,14 +4,103 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
 func TestLoadDefaults(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Load(filepath.Join(dir, "config.json"), nil)
-	if cfg.VirtualPair != "Steam" || cfg.LastWirelessAddress != "" || !cfg.ClipboardSync {
+	if cfg.VirtualPair != "Steam" || cfg.LastWirelessAddress != "" || !cfg.ClipboardSync || !cfg.MicEnabled {
 		t.Fatalf("unexpected default: %+v", cfg)
+	}
+}
+
+func TestLoadFillsMissingMicEnabledAsTrue(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"ClipboardSync":false,"LastSerial":"abc"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := Load(path, nil)
+	if !got.MicEnabled {
+		t.Fatalf("missing MicEnabled should default to true: %+v", got)
+	}
+	if got.ClipboardSync || got.LastSerial != "abc" {
+		t.Fatalf("explicit fields changed: %+v", got)
+	}
+}
+
+func TestExplicitMicEnabledFalseIsHonored(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"MicEnabled":false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(path, nil); got.MicEnabled {
+		t.Fatalf("MicEnabled=false was not honored: %+v", got)
+	}
+}
+
+func TestUpdateOnlyTouchesMutatedFields(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := Save(path, &Config{
+		LastWirelessAddress: "192.168.1.10:40001",
+		VirtualPair:         "Steam",
+		ClipboardSync:       true,
+		MicEnabled:          true,
+		LastSerial:          "serial-old",
+		PairedDevices:       []PairedDevice{{ID: "S1", Name: "Phone", Address: "192.168.1.10:40001"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟主程序只更新 LastSerial/LastMode，不应覆盖设置页写入的开关与设备列表
+	if err := Update(path, func(c *Config) error {
+		c.LastSerial = "serial-new"
+		c.LastMode = "Wireless"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Update(path, func(c *Config) error {
+		c.MicEnabled = false
+		c.ClipboardSync = false
+		c.PairedDevices = append(c.PairedDevices, PairedDevice{ID: "S2", Name: "Phone 2"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := Load(path, nil)
+	if got.LastSerial != "serial-new" || got.LastMode != "Wireless" {
+		t.Fatalf("main fields lost: %+v", got)
+	}
+	if got.MicEnabled || got.ClipboardSync {
+		t.Fatalf("feature toggles not applied: %+v", got)
+	}
+	if len(got.PairedDevices) != 2 || got.PairedDevices[0].ID != "S1" || got.PairedDevices[1].ID != "S2" {
+		t.Fatalf("paired devices mismatch: %+v", got.PairedDevices)
+	}
+	if got.PairedDevices[0].Address != "192.168.1.10:40001" {
+		t.Fatalf("existing device record lost: %+v", got.PairedDevices[0])
+	}
+}
+
+func TestUpdateMissingFileStartsFromDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := Update(path, func(c *Config) error {
+		c.MicEnabled = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := Load(path, nil)
+	if got.MicEnabled {
+		t.Fatalf("update not applied: %+v", got)
+	}
+	if !got.ClipboardSync || got.VirtualPair != "Steam" {
+		t.Fatalf("defaults not preserved: %+v", got)
 	}
 }
 
@@ -34,7 +123,7 @@ func TestSaveAndLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := Load(path, nil)
-	if *got != *cfg {
+	if !reflect.DeepEqual(got, cfg) {
 		t.Fatalf("roundtrip mismatch: %+v != %+v", got, cfg)
 	}
 	cfg.ClipboardSync = false
@@ -42,7 +131,7 @@ func TestSaveAndLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = Load(path, nil)
-	if *got != *cfg {
+	if !reflect.DeepEqual(got, cfg) {
 		t.Fatalf("roundtrip mismatch (false): %+v != %+v", got, cfg)
 	}
 }

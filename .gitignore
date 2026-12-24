@@ -2,6 +2,7 @@
 # 本机运行时生成 / 构建产物 / 发布打包输出
 /bin/
 /BorrowMic.exe
+/BorrowMicUI.exe
 /dist/
 # 本机配置（保存上次无线地址、探测时间等）及其损坏备份
 /config.json

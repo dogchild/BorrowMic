@@ -1,16 +1,50 @@
 # BorrowMic（借麦）
 
-BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风使用的本地工具。手机端无需安装 App；电脑端是纯 Go 单文件程序 `BorrowMic.exe`，通过 scrcpy 采集手机音频，并复用本机已有的虚拟声卡，让会议、录音软件可以直接把手机当作麦克风输入。
+BorrowMic（借麦）是一个运行在 Windows 上的本地工具，可以把 Android 11+ 手机当作电脑麦克风使用，并支持手机与电脑之间的纯文本剪贴板双向同步。手机端无需安装 App，也不依赖浏览器或扫码页面；支持 USB 有线和局域网无线 ADB 连接，适合在会议、录音、直播等场景把手机当作临时麦克风，并在电脑与手机之间快速传递文本。
+
+## 2.0.0 版本重要提示
+
+- **启动方式变化（不兼容 1.x）**：从 2.0.0 起，直接运行 `BorrowMic.exe`（不带任何参数）不再进入旧版命令行交互模式，而是启动无窗口常驻后台、系统托盘并默认打开图形设置页；关闭设置页不会退出后台，需右键托盘图标选择“退出”。旧版命令行交互模式仅在使用显式运行参数时保留（见《使用说明》附录）。
+- **新增组件与依赖**：新增设置页程序 `BorrowMicUI.exe`（Wails v3 + WebView2），必须与 `BorrowMic.exe` 放在同一目录；系统需要已安装 Microsoft Edge WebView2 Runtime。
+- **设置页依赖后台运行**：`BorrowMicUI.exe` 启动时会检查 `BorrowMic.exe` 后台，后台未运行则直接退出；请先运行 `BorrowMic.exe`（默认自动打开设置页），不要单独启动 `BorrowMicUI.exe` 进行配对或保存配置。
+- **配置自动迁移**：首次运行 2.0.0 时，会把旧版 `config.json` 中的 `LastWirelessAddress` / `LastSerial` 自动补录为“已保存手机”，其余设置保持不变。
+- 从 1.x 升级前请先从托盘退出旧版后台，再替换为新版的两个 exe。
 
 ## 功能特点
 
 - 手机端 0 安装、无需 root，不依赖浏览器或扫码页面。
-- 支持 USB 有线 ADB 和局域网无线 ADB，断线后可自动等待重连。
-- 使用便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
-- 复用本机已有的虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`；两者都不存在时会提示安装 VB-CABLE。运行期间只临时切换默认录音，退出时恢复原默认录音。
-- 可在借麦运行时附带手机 ↔ 电脑双向剪贴板同步（纯文本，仅在手机亮屏并解锁时双向同步）；默认随借麦自动启动，也可用 `-Clipboard` 单独运行，或用 `-NoClipboard` 关闭。手机端无需安装 App。
-- 正常退出或强制关闭时，通过 Windows Job Object 自动结束 scrcpy 和本工具专用 ADB server。
-- 一个 `BorrowMic.exe` 即可运行，附带使用相对路径的无线配对和音频恢复 CMD 脚本。
+- 支持 USB 有线 ADB 和局域网无线 ADB；无线设备可配对、保存、切换、删除，断线后可自动等待重连。
+- 手机 ↔ 电脑双向剪贴板同步（纯文本，仅在手机亮屏并解锁时可用）；默认随借麦启动，可在设置页「功能」或 `config.json` 的 `ClipboardSync` 关闭。
+- 使用目录内便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
+- 复用本机已有虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`；两者都不存在时会提示安装 VB-CABLE。运行期间只临时切换默认录音，退出时恢复原默认录音，不修改系统默认播放。
+- 常驻系统托盘并提供图形设置页：
+  - 「连接」：显示本地保存的无线设备（当前后台会话使用的那台标在线/使用中，其余默认离线，不逐个探测）和实时查询到的 USB 设备；每台可点击「连接」切换，顶部有「断开所有」。当「功能」页把麦克风与剪贴板同步全部关闭时，所有设备的「连接」按钮禁用，顶部「断开所有」仍可用于清理无线连接。
+  - 「功能」：开关麦克风、剪贴板同步与“启动时仅驻留托盘”；点「保存」后前两项热生效，启动方式下次生效。
+  - 「日志」：后台在内存中保留最近日志，打开本页时才加载并增量刷新。
+- 关闭设置页后后台与系统托盘继续运行；默认启动时打开设置页，双击托盘图标、右键“打开设置”或再次双击 `BorrowMic.exe` 可重新打开。正常退出或强制关闭时，通过 Windows Job Object 自动结束 scrcpy 和本工具专用 ADB server。
+
+## 怎么用
+
+### 1. 获取程序
+
+从 [Releases](https://github.com/dogchild/BorrowMic/releases) 下载便携包（推荐，已包含两个 exe、scrcpy 与文档），或分别下载 `BorrowMic.exe` 和 `BorrowMicUI.exe` 并放在同一目录。仓库已包含 scrcpy 便携包（位于 `scrcpy\`）；也可以按下方「构建」从源码构建。
+
+### 2. 启动与退出
+
+双击 `BorrowMic.exe`，程序默认打开图形设置页，同时在系统托盘常驻后台，不显示命令行窗口。
+
+`BorrowMicUI.exe` 是后台的设置界面，必须在 `BorrowMic.exe` 运行时才能启动；直接双击 `BorrowMicUI.exe` 时若未检测到后台进程会直接退出。
+
+关闭设置窗口只退出设置页并释放 WebView2，后台采音/剪贴板与托盘继续运行；如需再次打开设置页，可双击托盘图标、右键托盘图标选择“打开设置”或再次双击 `BorrowMic.exe`。退出后台请右键托盘图标选择“退出”。
+
+### 3. 连接手机
+
+- **USB（推荐）**：用支持数据传输的 USB 线连接电脑，在手机上开启“USB 调试”并勾选“始终允许 USB 调试”后确认。USB 设备插上后会实时显示在连接页，点击该设备的「连接」即可开始使用。
+- **无线**：手机和电脑连接同一 Wi-Fi，打开手机的“无线调试”，在设置页「连接」标签点击「配对新手机」，按手机弹窗填写配对地址和 6 位配对码。配对成功或后台成功连接过的无线手机会自动保存到本地列表，之后可在连接页点击该设备的「连接」指定使用，或设为默认/删除；连接另一台设备会自动停止当前会话并切换。若 mDNS 自动发现没有连上，按提示填写手机“无线调试”主页显示的连接地址（不是配对端口）。
+
+连接成功后，打开会议或录音软件，选择虚拟声卡对应的录音设备：使用 Steam 时通常为 `麦克风 (Steam Streaming Microphone)`，使用 VB-CABLE 时为 `CABLE Output (VB-Audio Virtual Cable)`。扬声器保持使用耳机或真实扬声器，不要选择虚拟声卡的播放端，否则会形成回声。
+
+在「功能」页可开关麦克风与剪贴板同步，点「保存」后立即热生效。点击连接页顶部「断开所有」会停止当前会话并断开无线 ADB，本次运行不再自动重连（重启或手动点「连接」恢复）。异常退出后可双击 `恢复默认音频设备.cmd` 恢复默认录音。
 
 ## 工作原理
 
@@ -27,75 +61,42 @@ scrcpy.exe（Opus 音频）
    └─ 录音端：暴露给会议 / 录音软件
 ```
 
-虚拟声卡是必要环节：scrcpy 只能把声音输出到 Windows 播放端点，需要借助虚拟回环设备把声音送进麦克风输入。程序运行期间不会修改系统默认播放设备，只临时切换默认录音，并把 scrcpy 的输出按应用路由到虚拟声卡。
+虚拟声卡是必要环节：scrcpy 只能把声音输出到 Windows 播放端点，需要借助虚拟回环设备把声音送进麦克风输入。程序运行期间不会修改系统默认播放设备，只临时切换默认录音，并把 scrcpy 的输出按应用路由到虚拟声卡。剪贴板同步则复用 scrcpy-server 的独立控制通道，在电脑与手机之间传输纯文本。
 
 ## 环境要求
 
-- Windows 10/11 x64
+- Windows 10/11 x64（需要 Microsoft Edge WebView2 Runtime；Windows 11 自带，Windows 10 通常已随 Edge 安装，缺失时可从微软官网安装 Evergreen Runtime）
 - Android 11（SDK 30）及以上，手机开启“开发者选项”和“USB 调试”
 - scrcpy Windows x64 便携版（已随仓库提供在 `scrcpy\`）
 - 虚拟声卡端点：优先使用已有的 `Steam Streaming Microphone`，没有时使用 `VB-CABLE`；两者都不存在时请自行安装 [VB-CABLE](https://vb-audio.com/Cable/)
-- 仅在运行 `-Probe` 时需要 `ffmpeg`
-- 从源码构建需要 Go 1.27+（运行已构建的 `BorrowMic.exe` 不需要安装 Go）
+- 从源码构建需要 Go 1.27.5 或更高版本（运行已构建的程序不需要安装 Go）
 
-## 快速开始
+## 构建
 
-### 1. 获取程序
-
-仓库已包含 scrcpy 便携包（位于 `scrcpy\`），无需另行下载。`BorrowMic.exe` 不纳入 Git，可以直接从 [Releases](https://github.com/dogchild/BorrowMic/releases) 下载便携包或单文件，也可以从源码构建：
+在项目根目录执行：
 
 ```powershell
 .\build.ps1
 ```
 
-构建产物为根目录下的 `BorrowMic.exe`。需要重新构建时：将 Go 加入 PATH，然后在 PowerShell 7 中运行。
-
-### 2. 连接手机
-
-- **USB（推荐）**：用支持数据传输的 USB 线连接电脑，在手机上勾选“始终允许 USB 调试”并确认。
-- **无线**：手机和电脑连接同一 Wi-Fi，打开手机的“无线调试”，双击 `启动无线ADB配对.cmd`，按提示输入配对地址、配对码和连接地址。输入 IP 与端口时用空格分隔，例如 `100 45678`。
-
-### 3. 开始使用
-
-双击或运行 `BorrowMic.exe`：
+构建产物为根目录下的 `BorrowMic.exe` 和 `BorrowMicUI.exe`（不纳入 Git），两者需放在同一目录。仅在修改设置页后端接口（`internal/settings` 或 `cmd/borrowmic-ui/service.go` 暴露的方法）后，需要重新生成前端 JS 绑定：
 
 ```powershell
-.\BorrowMic.exe
+wails3 generate bindings -b -d cmd/borrowmic-ui/web/bindings ./cmd/borrowmic-ui
 ```
-
-程序启动后，在会议或录音软件中选择程序提示的虚拟麦克风：使用 Steam 时通常为 `麦克风 (Steam Streaming Microphone)`，使用 VB-CABLE 时为 `CABLE Output (VB-Audio Virtual Cable)`；扬声器保持使用耳机或真实扬声器（不要选择虚拟声卡的播放端，否则会形成回声）。按 `Ctrl+C` 正常停止；如果程序异常退出，可双击 `恢复默认音频设备.cmd` 恢复默认录音。
-
-## 常用参数
-
-| 参数 | 说明 |
-| --- | --- |
-| 无参数 | 自动模式，优先 USB，否则尝试无线连接 |
-| `-Mode Auto\|Usb\|Wireless` | 指定连接模式 |
-| `-Pair` | 启动无线 ADB 配对向导 |
-| `-Status` | 只读查看设备、音频端点、配置与运行诊断 |
-| `-RestoreAudio` | 恢复上次保存的默认录音设备 |
-| `-Probe` | 探测可用的虚拟声卡回环（需要 ffmpeg） |
-| `-Clipboard` | 仅运行手机 ↔ 电脑剪贴板双向同步（不采集麦克风，可单独常驻） |
-| `-NoClipboard` | 本次借麦会话不启动剪贴板同步（也可在 `config.json` 设 `ClipboardSync=false`） |
-| `-Source <来源>` | 指定 Android 音频源，默认 `mic` |
-| `-ReconnectSec <秒>` | 断线后自动重连等待时间，默认 `60`，`0` 关闭 |
-| `-PauseOnError=false` | 出错退出时不等待按 Enter（默认开启出错暂停） |
-| `-Help` | 显示完整参数帮助 |
-
-完整参数、配对步骤、音频路由说明和故障排查见 [Docs/使用说明.md](Docs/使用说明.md)。
-
-## 文档
-
-- [使用说明](Docs/使用说明.md)：安装、连接、完整参数、工作原理、故障排查与卸载
-- [第三方许可](Docs/第三方许可.md)：`golang.org/x/sys` 的版权与许可声明
 
 ## 注意事项
 
 - 剪贴板同步只同步纯文本，且仅在手机亮屏并解锁时双向同步；锁屏/息屏时两个方向都不同步（原版 scrcpy 同样如此），这不是故障。
-- `-ScreenOff` / `-KeepAwake` 等带控制通道的功能，以及部分厂商系统使用剪贴板同步/控制通道时，可能还要求打开“USB 调试（安全设置）”。
-- 部分 Android 厂商系统在锁屏/解锁时会重启 adbd，导致无线 ADB 短暂断开；程序默认会等待设备重连并自动重启音频采集（以及剪贴板同步）。
-- 程序只修改默认录音设备，不修改系统默认播放设备；退出时会把默认录音恢复为运行前的设备。
-- 手动调用 `scrcpy\adb.exe` 时请设置 `ANDROID_ADB_SERVER_PORT=15037` 和 `ADB_MDNS_AUTO_CONNECT=0`，避免影响或连接到其他 ADB server。
+- 部分厂商系统在使用剪贴板同步等控制通道功能时，可能还要求打开“USB 调试（安全设置）”。
+- 部分 Android 厂商系统在锁屏/解锁时会重启 adbd，导致无线 ADB 短暂断开；程序默认等待并只重连断开前的那台设备，总等待时间约 60 秒，细节见《使用说明》。
+- USB 设备需要点击「连接」后才会使用；当麦克风和剪贴板同步全部关闭时，所有设备的「连接」按钮会禁用，「配对新手机」和「断开所有」仍可用。
+- 程序只修改默认录音设备，不修改系统默认播放设备；退出时恢复运行前的默认录音。若异常退出，可运行 `恢复默认音频设备.cmd`。
+
+## 文档
+
+- [使用说明](Docs/使用说明.md)：安装、连接、设置页、工作原理、故障排查与卸载；附录含排障用高级参数
+- [第三方许可](Docs/第三方许可.md)：`golang.org/x/sys` 与 Wails v3（MIT）的版权与许可声明
 
 ## 许可与致谢
 
@@ -107,6 +108,6 @@ scrcpy.exe（Opus 音频）
 - Copyright (C) 2018-2026 Romain Vimont
 - 许可：Apache License 2.0，scrcpy 的许可文本随包保存在 `scrcpy\LICENSE.txt`
 
-`scrcpy\` 目录随仓库提供，分发时请保留其中的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可，版权、许可与专利声明见 [Docs/第三方许可.md](Docs/第三方许可.md)。
+`scrcpy\` 目录随仓库提供，分发时请保留其中的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可，设置页使用 [Wails v3](https://github.com/wailsapp/wails)（MIT 许可），版权、许可与专利声明见 [Docs/第三方许可.md](Docs/第三方许可.md)。
 
 Copyright 2026 BorrowMic contributors

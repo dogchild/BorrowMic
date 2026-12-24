@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,7 +20,10 @@ import (
 )
 
 func firstLineOutput(exe string, args ...string) string {
-	cmd := exec.Command(exe, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.WaitDelay = time.Second
 	cmd.SysProcAttr = &windows.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
@@ -298,6 +302,6 @@ func showStatus(p Paths, con *console.Console) int {
 	}
 
 	con.Plain("")
-	con.Plain(fmt.Sprintf("【配置】VirtualPair='%s'  LastWirelessAddress='%s'  LastSerial='%s'  ClipboardSync=%t", cfg.VirtualPair, cfg.LastWirelessAddress, cfg.LastSerial, cfg.ClipboardSync))
+	con.Plain(fmt.Sprintf("【配置】VirtualPair='%s'  LastWirelessAddress='%s'  LastSerial='%s'  ClipboardSync=%t  MicEnabled=%t  PairedDevices=%d", cfg.VirtualPair, cfg.LastWirelessAddress, cfg.LastSerial, cfg.ClipboardSync, cfg.MicEnabled, len(cfg.PairedDevices)))
 	return exitCode
 }

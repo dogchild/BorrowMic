@@ -17,10 +17,35 @@ import (
 	"borrowmic/internal/session"
 )
 
-const Version = "1.0.1"
+const Version = "2.0.0"
 
-// Run 是 BorrowMic 主程序入口。
+// saveRuntimeFunc 持久化运行时连接信息：Last* 字段与无线设备存档（USB 不入档）。
+type saveRuntimeFunc func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error
+
+// saveConnectedDevice 更新运行时连接字段并立即持久化；无线设备同时写入已保存手机存档。
+// 连接一旦成功就调用，不等待后续 SDK/虚拟声卡检查，避免“连接过却没有保存”。
+func saveConnectedDevice(cfg *config.Config, device *adb.Device, info adb.DeviceInfo, save saveRuntimeFunc) error {
+	if device == nil {
+		return nil
+	}
+	cfg.LastSerial = device.Serial
+	if device.Wireless {
+		cfg.LastMode = "Wireless"
+	} else {
+		cfg.LastMode = "Usb"
+	}
+	// 只把 IP:端口 形式写入 LastWirelessAddress；mDNS 自动连接的序列号（adb-xxx._adb-tls-connect._tcp）不能用于 adb connect
+	if device.Wireless && adb.IsIPPortSerial(device.Serial) {
+		cfg.LastWirelessAddress = device.Serial
+	}
+	return save(cfg, device, info)
+}
+
+// Run 是 BorrowMic 主程序入口：无参数默认走无窗口桌面模式，显式参数保留命令行行为。
 func Run(opts *cli.Options, root string) int {
+	if cli.IsDesktop(opts) {
+		return runDesktop(opts, root, opts.Tray)
+	}
 	con := console.New()
 	return runWithConsole(opts, root, con)
 }
@@ -40,14 +65,38 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 		return showStatus(paths, con)
 	}
 	cfg := config.Load(paths.Config, con)
-	save := func(c *config.Config) error { return config.Save(paths.Config, c) }
+	updateConfig := func(mutate func(*config.Config)) error {
+		return config.Update(paths.Config, func(c *config.Config) error {
+			mutate(c)
+			return nil
+		})
+	}
+	saveProbe := func(c *config.Config) error {
+		return config.Update(paths.Config, func(latest *config.Config) error {
+			latest.VirtualPair = c.VirtualPair
+			latest.ProbePassed = c.ProbePassed
+			latest.ProbeAt = c.ProbeAt
+			return nil
+		})
+	}
+	saveRuntime := func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error {
+		return config.Update(paths.Config, func(latest *config.Config) error {
+			latest.LastSerial = c.LastSerial
+			latest.LastMode = c.LastMode
+			latest.LastWirelessAddress = c.LastWirelessAddress
+			if dev != nil && dev.Wireless {
+				adb.RecordWirelessConnection(latest, *dev, info)
+			}
+			return nil
+		})
+	}
 
 	if opts.Pair {
 		if _, err := os.Stat(paths.Adb); err != nil {
 			con.Bad("缺少 " + paths.Adb)
 			return 1
 		}
-		if err := adb.InvokeWirelessPair(paths.Adb, cfg, save, con); err != nil {
+		if err := adb.InvokeWirelessPair(paths.Adb, updateConfig, con); err != nil {
 			con.Bad(err.Error())
 			return 1
 		}
@@ -80,7 +129,7 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 		defer session.Release(lock)
 		probeCtx, stopProbe := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stopProbe()
-		if _, err := audio.InvokeProbe(probeCtx, cfg, save, con); err != nil {
+		if _, err := audio.InvokeProbe(probeCtx, cfg, saveProbe, con); err != nil {
 			if errors.Is(err, context.Canceled) || probeCtx.Err() != nil {
 				return 0
 			}
@@ -89,21 +138,34 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 		}
 		return 0
 	}
-	if opts.Clipboard {
+	runClipboardBranch := func() int {
 		clipCtx, stopClip := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stopClip()
-		exitCode = runClipboardOnly(clipCtx, opts, paths, cfg, save, con)
+		code := runClipboardOnly(clipCtx, opts, paths, cfg, saveRuntime, con)
 		stopClip()
-		if exitCode == 0 {
+		if code == 0 {
 			con.Plain("")
 			con.Color("已停止。", console.AttrCyan)
 		}
-		return exitCode
+		return code
+	}
+	if opts.Clipboard {
+		return runClipboardBranch()
+	}
+	if !cfg.MicEnabled {
+		if cfg.ClipboardSync && !opts.NoClipboard {
+			con.Color("设置中已关闭麦克风功能：本次仅运行剪贴板同步。", console.AttrDarkGray)
+			return runClipboardBranch()
+		}
+		con.Title("借麦")
+		con.Plain("所有功能均已在设置中关闭（麦克风、剪贴板同步）。")
+		con.Plain("请从系统托盘打开“借麦设置”，至少开启一项功能后再启动 BorrowMic.exe。")
+		return 0
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	exitCode = runMain(ctx, opts, paths, cfg, save, con)
+	exitCode = runMain(ctx, opts, paths, cfg, saveRuntime, con)
 	stop()
 	if exitCode == 0 {
 		con.Plain("")
@@ -112,7 +174,7 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 	return exitCode
 }
 
-func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save func(*config.Config) error, con *console.Console) (exitCode int) {
+func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save saveRuntimeFunc, con *console.Console) (exitCode int) {
 	lockTaken := false
 	var lock *session.Lock
 	var serverGuard *adbServerJob
@@ -196,6 +258,10 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 		connType = "无线"
 	}
 	con.Ok(fmt.Sprintf("设备：%s（Android %s，SDK %d）  %s %s", info.Model, info.Release, info.SDK, connType, device.Serial))
+	// 先落档再做 SDK/虚拟声卡检查：即使后续无法启动采音，这台无线手机也已经保存。
+	if err := saveConnectedDevice(cfg, device, info, save); err != nil {
+		return fail(err.Error())
+	}
 	if info.SDK < 30 || info.SDK == 0 {
 		return fail(fmt.Sprintf("手机 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
 	}
@@ -206,20 +272,6 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 	virtualPair := audio.FindVirtualPair(cfg.VirtualPair)
 	if virtualPair == nil {
 		return fail(audio.VirtualPairMissingMessage)
-	}
-
-	cfg.LastSerial = device.Serial
-	if device.Wireless {
-		cfg.LastMode = "Wireless"
-	} else {
-		cfg.LastMode = "Usb"
-	}
-	// 只把 IP:端口 形式写入 LastWirelessAddress；mDNS 自动连接的序列号（adb-xxx._adb-tls-connect._tcp）不能用于 adb connect
-	if device.Wireless && adb.IsIPPortSerial(device.Serial) {
-		cfg.LastWirelessAddress = device.Serial
-	}
-	if err := save(cfg); err != nil {
-		return fail(err.Error())
 	}
 
 	con.Ok(fmt.Sprintf("虚拟声卡：%s（输出端 '%s' / 录音端 '%s'）", virtualPair.Label, virtualPair.Render.Name, virtualPair.Capture.Name))
@@ -236,9 +288,13 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 		con.Color("  请确认 Windows“应用音量和设备偏好”里 scrcpy.exe 的输出是虚拟声卡，且会议软件麦克风选择虚拟录音端。", console.AttrDarkGray)
 	}
 
+	stopHint := "按 Ctrl+C 停止"
+	if con.IsDesktopMode() {
+		stopHint = "右键托盘图标选择“退出”"
+	}
 	con.Plain("")
 	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)
-	con.Color("  借麦运行中。按 Ctrl+C 停止，停止后会自动恢复默认录音（麦克风）设备。", console.AttrGreen)
+	con.Color("  借麦运行中。"+stopHint+"，退出后会自动恢复默认录音（麦克风）设备。", console.AttrGreen)
 	con.Color(fmt.Sprintf("  会议/录音软件里的麦克风请选择：“%s”", virtualPair.Dshow), console.AttrGreen)
 	con.Color("  建议戴耳机，避免电脑扬声器声音进入手机麦克风造成回声。", console.AttrDarkGray)
 	con.Color("────────────────────────────────────────────────────────────", console.AttrDarkGray)
@@ -289,32 +345,31 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 			clipRunner.stop()
 			con.Warn("与手机的连接已断开（scrcpy 退出码 2）。")
 			con.Plain("  小米 HyperOS 等系统在锁屏 / 解锁时会重启 adbd，ADB 会短暂断开一下；不是麦克风异常。")
-			con.Color(fmt.Sprintf("  正在等待设备重连并自动恢复采音（最多 %d 秒，按 Ctrl+C 停止）……", opts.ReconnectSec), console.AttrYellow)
-			reconnected := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
+			waitStopHint := "按 Ctrl+C 停止"
+			if con.IsDesktopMode() {
+				waitStopHint = "可从托盘退出停止"
+			}
+			con.Color(fmt.Sprintf("  正在等待设备重连并自动恢复采音（最多 %d 秒，%s）……", opts.ReconnectSec, waitStopHint), console.AttrYellow)
+			reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con, func(rctx context.Context) bool {
+				if serverGuard == nil {
+					return false
+				}
+				return serverGuard.restart(rctx, paths, con)
+			})
 			if ctx.Err() != nil {
 				return 0
 			}
 			if reconnected != nil {
-				reconnectedInfo := adb.GetDeviceInfo(paths.Adb, *reconnected)
-				if reconnectedInfo.SDK < 30 || reconnectedInfo.SDK == 0 {
-					return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", reconnectedInfo.SDK, reconnectedInfo.Release))
-				}
-				if reconnectedInfo.SDK == 30 {
-					con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")
-				}
 				device = reconnected
 				info = reconnectedInfo
-				if device.Wireless {
-					cfg.LastMode = "Wireless"
-				} else {
-					cfg.LastMode = "Usb"
-				}
-				cfg.LastSerial = device.Serial
-				if device.Wireless && adb.IsIPPortSerial(device.Serial) {
-					cfg.LastWirelessAddress = device.Serial
-				}
-				if err := save(cfg); err != nil {
+				if err := saveConnectedDevice(cfg, device, info, save); err != nil {
 					return fail(err.Error())
+				}
+				if info.SDK < 30 || info.SDK == 0 {
+					return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；scrcpy 麦克风采集需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
+				}
+				if info.SDK == 30 {
+					con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")
 				}
 				con.Ok(fmt.Sprintf("设备已重新连接：%s，继续采音。", device.Serial))
 				clipRunner.start(ctx, device.Serial)

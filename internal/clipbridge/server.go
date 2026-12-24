@@ -51,7 +51,10 @@ func DetectServerVersion(scrcpyPath string) string {
 	if scrcpyPath == "" {
 		return DefaultServerVersion
 	}
-	cmd := exec.Command(scrcpyPath, "--version")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, scrcpyPath, "--version")
+	cmd.WaitDelay = time.Second
 	cmd.SysProcAttr = &windows.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
@@ -144,6 +147,9 @@ func waitChildExit(child *win.ChildProcess, timeout time.Duration) {
 // Run 启动一个仅控制通道的 scrcpy-server 实例，并在 ctx 有效期间双向同步手机与 Windows 剪贴板。
 // 返回 nil/错误；由调用方决定是否重连。ctx 取消时返回 context.Canceled。
 func Run(ctx context.Context, o Options, clip Clipboard, rep Reporter) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if o.AdbPath == "" || o.Serial == "" || o.ServerPath == "" {
 		return errors.New("剪贴板同步参数不完整")
 	}
@@ -178,12 +184,16 @@ func Run(ctx context.Context, o Options, clip Clipboard, rep Reporter) error {
 		// 清理顺序：先移除 adb reverse 与设备端 jar（此时本工具专用 ADB server 仍在运行），
 		// 再关闭本地连接与服务端子进程。若 ADB server 已消失就跳过 adb 清理，避免意外拉起新的 server。
 		if adbServerUp(o.AdbPath) {
+			// 清理命令必须有界：热关闭剪贴板或断线重连时，旧 transport 可能暂时半开，
+			// 不能让无超时的 adb 命令卡住 runner.stop 和后续断线重连。
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			if reverseCreated {
-				_, _, _ = adb.Run(o.AdbPath, "-s", o.Serial, "reverse", "--remove", "localabstract:"+socketName)
+				_, _, _ = adb.RunContext(cleanCtx, o.AdbPath, "-s", o.Serial, "reverse", "--remove", "localabstract:"+socketName)
 			}
-			if pushed {
-				_, _, _ = adb.Run(o.AdbPath, "-s", o.Serial, "shell", "rm", "-f", o.DeviceJarPath)
+			if pushed && cleanCtx.Err() == nil {
+				_, _, _ = adb.RunContext(cleanCtx, o.AdbPath, "-s", o.Serial, "shell", "rm", "-f", o.DeviceJarPath)
 			}
+			cancel()
 		}
 		if conn != nil {
 			_ = conn.Close()
@@ -198,12 +208,16 @@ func Run(ctx context.Context, o Options, clip Clipboard, rep Reporter) error {
 	}()
 
 	// 1. 推送随仓库提供的 scrcpy-server 到独立路径。
-	out, code, err := adb.Run(o.AdbPath, "-s", o.Serial, "push", o.ServerPath, o.DeviceJarPath)
+	// 启动阶段的 adb 命令必须有界且响应 ctx 取消，避免旧 transport 半开时卡住热切换与重连。
+	out, code, err := runSetupAdb(ctx, o.AdbPath, "-s", o.Serial, "push", o.ServerPath, o.DeviceJarPath)
 	if err != nil {
-		return fmt.Errorf("推送剪贴板服务端失败：%w", err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return markDeviceLost("推送剪贴板服务端失败：%w", err)
 	}
 	if code != 0 {
-		return fmt.Errorf("推送剪贴板服务端失败（退出码 %d）：%s", code, strings.TrimSpace(out))
+		return markDeviceLost("推送剪贴板服务端失败（退出码 %d）：%s", code, strings.TrimSpace(out))
 	}
 	pushed = true
 
@@ -220,12 +234,15 @@ func Run(ctx context.Context, o Options, clip Clipboard, rep Reporter) error {
 		return fmt.Errorf("创建本地剪贴板监听端口失败：%w", err)
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
-	out, code, err = adb.Run(o.AdbPath, "-s", o.Serial, "reverse", "localabstract:"+socketName, fmt.Sprintf("tcp:%d", port))
+	out, code, err = runSetupAdb(ctx, o.AdbPath, "-s", o.Serial, "reverse", "localabstract:"+socketName, fmt.Sprintf("tcp:%d", port))
 	if err != nil {
-		return fmt.Errorf("建立剪贴板反向端口转发失败：%w", err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return markDeviceLost("建立剪贴板反向端口转发失败：%w", err)
 	}
 	if code != 0 {
-		return fmt.Errorf("建立剪贴板反向端口转发失败（退出码 %d）：%s", code, strings.TrimSpace(out))
+		return markDeviceLost("建立剪贴板反向端口转发失败（退出码 %d）：%s", code, strings.TrimSpace(out))
 	}
 	reverseCreated = true
 
@@ -258,14 +275,14 @@ func Run(ctx context.Context, o Options, clip Clipboard, rep Reporter) error {
 	select {
 	case r := <-acceptCh:
 		if r.err != nil {
-			return fmt.Errorf("接收剪贴板服务端连接失败：%w", r.err)
+			return markDeviceLost("接收剪贴板服务端连接失败：%w", r.err)
 		}
 		conn = r.conn
 	case <-child.Done():
 		timer.Stop()
-		return fmt.Errorf("剪贴板服务端启动失败（退出码 %d）%s", child.ExitCode(), ring.suffix())
+		return markDeviceLost("剪贴板服务端启动失败（退出码 %d）%s", child.ExitCode(), ring.suffix())
 	case <-timer.C:
-		return fmt.Errorf("等待剪贴板服务端连接超时（%s）%s", o.ConnectTimeout, ring.suffix())
+		return markDeviceLost("等待剪贴板服务端连接超时（%s）%s", o.ConnectTimeout, ring.suffix())
 	case <-ctx.Done():
 		timer.Stop()
 		return ctx.Err()
@@ -289,8 +306,18 @@ func Run(ctx context.Context, o Options, clip Clipboard, rep Reporter) error {
 	rep.info("已连接（手机 ↔ 电脑双向同步）")
 	err = syncLoop(ctx, conn, clip, o.PollInterval, rep)
 	close(watchDone)
-	if err != nil && ctx.Err() == nil && child.HasExited() {
-		return fmt.Errorf("剪贴板服务端已退出（退出码 %d）%s：%w", child.ExitCode(), ring.suffix(), err)
+	if err != nil && ctx.Err() == nil {
+		if child.HasExited() {
+			return markDeviceLost("剪贴板服务端已退出（退出码 %d）%s：%w", child.ExitCode(), ring.suffix(), err)
+		}
+		return markDeviceLost("%w", err)
 	}
 	return err
+}
+
+// runSetupAdb 执行启动阶段的短时 ADB 命令：单步最多 5 秒，并响应上层 ctx 取消。
+func runSetupAdb(ctx context.Context, adbPath string, args ...string) (string, int, error) {
+	cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return adb.RunContext(cmdCtx, adbPath, args...)
 }

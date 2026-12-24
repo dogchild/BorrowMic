@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -105,7 +106,7 @@ func setupMockRoot(t *testing.T) *mockRoot {
 	if err := os.MkdirAll(state, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := append(os.Environ(), "MOCK_STATE_DIR="+state)
+	env := append(os.Environ(), "MOCK_STATE_DIR="+state, "BORROWMIC_NO_TRAY=1")
 	m := &mockRoot{root: root, stateDir: state, env: env}
 	t.Cleanup(func() {
 		if pid := m.serverPID(); pid > 0 && win.IsProcessAlive(pid) {
@@ -244,23 +245,107 @@ func TestMainFlowNormalExitMock(t *testing.T) {
 	if cfg.LastSerial != "192.168.50.2:40000" || cfg.LastMode != "Wireless" || cfg.LastWirelessAddress != "192.168.50.2:40000" {
 		t.Errorf("unexpected config: %+v", cfg)
 	}
+	if len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].ID != "MOCK-SERIAL-001" ||
+		cfg.PairedDevices[0].Address != "192.168.50.2:40000" || cfg.PairedDevices[0].Model != "MockPhone 2206123SC" {
+		t.Errorf("无线连接成功后应自动写入已保存手机：%+v", cfg.PairedDevices)
+	}
 	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
 		t.Error("session.lock should be removed after normal exit")
 	}
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
-func TestMainFlowReconnectMock(t *testing.T) {
+func TestMainFlowSavesWirelessBeforeSdkRejectedMock(t *testing.T) {
 	m := setupMockRoot(t)
 	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
-	m.write(t, "connect-serial.txt", "adb-mock-123._adb-tls-connect._tcp")
+	m.write(t, "sdk.txt", "29\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0", "-PauseOnError=false")
+	if res.code != 1 {
+		t.Fatalf("exit=%d want 1\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "Android SDK=29") {
+		t.Errorf("output should report SDK rejection:\n%s", res.out)
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].ID != "MOCK-SERIAL-001" ||
+		cfg.PairedDevices[0].Address != "192.168.50.2:40000" || cfg.PairedDevices[0].Model != "MockPhone 2206123SC" {
+		t.Errorf("即使后续 SDK 检查失败，已连接的无线手机也应先保存：%+v", cfg.PairedDevices)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowUsbDoesNotArchiveMock(t *testing.T) {
+	m := setupMockRoot(t)
+	m.write(t, "devices.txt", "USB-SERIAL-001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastSerial != "USB-SERIAL-001" || cfg.LastMode != "Usb" {
+		t.Errorf("unexpected USB config: %+v", cfg)
+	}
+	if len(cfg.PairedDevices) != 0 {
+		t.Errorf("USB 设备不应写入已保存手机：%+v", cfg.PairedDevices)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func readMockUnixMilli(t *testing.T, m *mockRoot, name string) int64 {
+	t.Helper()
+	raw := strings.TrimSpace(m.read(name))
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		t.Fatalf("invalid timestamp %s=%q: %v", name, raw, err)
+	}
+	return n
+}
+
+func mockConnectTimesFor(t *testing.T, m *mockRoot, addr string) []int64 {
+	t.Helper()
+	var times []int64
+	for _, line := range strings.Split(strings.TrimSpace(m.read("connect-times.log")), "\n") {
+		parts := strings.SplitN(strings.TrimSpace(line), "|", 2)
+		if len(parts) != 2 || parts[1] != addr {
+			continue
+		}
+		n, err := strconv.ParseInt(parts[0], 10, 64)
+		if err == nil && n > 0 {
+			times = append(times, n)
+		}
+	}
+	return times
+}
+
+func mockServerRestartTimes(t *testing.T, m *mockRoot) []int64 {
+	t.Helper()
+	var times []int64
+	for _, line := range strings.Split(strings.TrimSpace(m.read("server-restarts.log")), "\n") {
+		n, err := strconv.ParseInt(strings.TrimSpace(line), 10, 64)
+		if err == nil && n > 0 {
+			times = append(times, n)
+		}
+	}
+	return times
+}
+
+func TestMainFlowReconnectMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-123._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "connect-serial.txt", newAddr)
 	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
 
 	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "5")
 	if res.code != 0 {
 		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
-	for _, want := range []string{"与手机的连接已断开（scrcpy 退出码 2）", "设备已重新连接：adb-mock-123._adb-tls-connect._tcp，继续采音。", "已停止。"} {
+	for _, want := range []string{"与手机的连接已断开（scrcpy 退出码 2）", "设备已重新连接：" + newAddr + "，继续采音。", "已停止。"} {
 		if !strings.Contains(res.out, want) {
 			t.Errorf("output missing %q:\n%s", want, res.out)
 		}
@@ -269,38 +354,207 @@ func TestMainFlowReconnectMock(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 scrcpy runs, got %d:\n%s", len(lines), m.read("scrcpy-calls.log"))
 	}
-	if !strings.Contains(lines[1], "-s | adb-mock-123._adb-tls-connect._tcp") {
+	if !strings.Contains(lines[1], "-s | "+newAddr) {
 		t.Errorf("second scrcpy run should use reconnected serial:\n%s", lines[1])
 	}
 	adbCalls := m.read("adb-calls.log")
-	if !strings.Contains(adbCalls, "connect | 192.168.50.2:40000") {
-		t.Errorf("saved wireless address should be retried:\n%s", adbCalls)
+	if !strings.Contains(adbCalls, "mdns | services") || !strings.Contains(adbCalls, "connect | "+newAddr) {
+		t.Errorf("should discover new port through mDNS and connect it:\n%s", adbCalls)
+	}
+	if strings.Contains(adbCalls, "connect | "+oldAddr) {
+		t.Errorf("mDNS candidate exists, should not retry saved old address:\n%s", adbCalls)
 	}
 	if strings.Contains(adbCalls, "disconnect") {
 		t.Errorf("reconnect flow should not call adb disconnect:\n%s", adbCalls)
+	}
+	if n := strings.Count(m.read("server-calls.log"), "kill-server"); n != 1 {
+		t.Errorf("fast reconnect within 6s should not restart adb server, kill-server calls=%d:\n%s", n, m.read("server-calls.log"))
+	}
+	if restarts := mockServerRestartTimes(t, m); len(restarts) != 0 {
+		t.Errorf("fast reconnect within 6s should have no reconnect-time server restarts, got %v", restarts)
 	}
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on normal exit after reconnect, pid=%d", serverPID)
 	}
 	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
-	if cfg.LastSerial != "adb-mock-123._adb-tls-connect._tcp" || cfg.LastMode != "Wireless" || cfg.LastWirelessAddress != "192.168.50.2:40000" {
+	if cfg.LastSerial != newAddr || cfg.LastMode != "Wireless" || cfg.LastWirelessAddress != newAddr {
 		t.Errorf("unexpected config after reconnect: %+v", cfg)
+	}
+	if len(cfg.PairedDevices) != 1 || cfg.PairedDevices[0].ID != "MOCK-SERIAL-001" || cfg.PairedDevices[0].Address != newAddr {
+		t.Errorf("重连后已保存手机应更新为新地址且保持一条记录：%+v", cfg.PairedDevices)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectSavedAddressFallbackMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "connect-fail-count.txt", "1")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "20")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "设备已重新连接："+oldAddr+"，继续采音。") {
+		t.Errorf("saved wireless address should be retried after mDNS stays empty:\n%s", res.out)
+	}
+	if n := strings.Count(m.read("adb-calls.log"), "connect | "+oldAddr); n < 2 {
+		t.Errorf("expected low-frequency saved address retry after first failure, got %d attempts:\n%s", n, m.read("adb-calls.log"))
+	}
+	times := mockConnectTimesFor(t, m, oldAddr)
+	if len(times) < 2 {
+		t.Fatalf("expected at least 2 saved address connect timestamps, got %v", times)
+	}
+	disc := readMockUnixMilli(t, m, "disconnect-time.txt")
+	if firstDelay := times[0] - disc; firstDelay < 4500 || firstDelay > 7500 {
+		t.Errorf("first saved fallback should start about 5s after disconnect, got %dms", firstDelay)
+	}
+	if gap := times[1] - times[0]; gap < 7000 || gap > 11000 {
+		t.Errorf("saved fallback interval should be about 8s, got %dms", gap)
+	}
+	if strings.Contains(res.out, "SDK=0") {
+		t.Errorf("reconnect should not fail with SDK=0:\n%s", res.out)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectDoesNotProbeStaleOldTransportMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-new._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "connect-serial.txt", newAddr)
+	m.write(t, "stale-bad-serial.txt", oldAddr)
+	m.write(t, "getprop-delay-serials.txt", oldAddr+"=2200")
+	m.write(t, "scrcpy-modes.txt", "stale-stuck-exit2\nexit0\n")
+
+	start := time.Now()
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "6")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	// 启动自动连接会优先用 mDNS 新端口并在成功后把新端口记为 LastWirelessAddress；
+	// WaitDeviceReconnect 保持不变，mDNS 候选与保存地址相同时按保存地址兜底规则约 5 秒后重试。
+	// 这里放宽总耗时上限以容纳该兜底等待，仍通过 getprop 次数断言确认没有探测陈旧的旧 transport。
+	if time.Since(start) > 15*time.Second {
+		t.Errorf("reconnect should not block on stale old transport, took %s", time.Since(start))
+	}
+	if !strings.Contains(res.out, "设备已重新连接："+newAddr+"，继续采音。") {
+		t.Errorf("should reconnect through mDNS new port:\n%s", res.out)
+	}
+	calls := m.read("adb-calls.log")
+	if n := strings.Count(calls, "-s | "+oldAddr+" | shell | getprop"); n != 1 {
+		t.Errorf("should only getprop old transport once during initial connect, got %d:\n%s", n, calls)
+	}
+	if !strings.Contains(calls, "connect | "+newAddr) {
+		t.Errorf("should connect mDNS candidate %s:\n%s", newAddr, calls)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectSavedAlreadyDoesNotStarveMdnsMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "connect-already.txt", oldAddr)
+	m.write(t, "connect-serial.txt", newAddr)
+	m.write(t, "stale-bad-serial.txt", oldAddr)
+	m.write(t, "serialno-map.txt", oldAddr+"=SN-A\n"+newAddr+"=SN-A\n")
+	m.write(t, "mdns.txt", "adb-mock-new._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "mdns-delay-ms.txt", "6500")
+	// 启动时旧地址健康可响应，程序先使用旧 transport；scrcpy 以 stale-stuck-exit2 退出后
+	// 由 WaitDeviceReconnect 验证“旧地址 already connected 不能饿死 mDNS 新端口”的重连路径。
+	m.write(t, "scrcpy-modes.txt", "stale-stuck-exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "12")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s\nadb calls:\n%s", res.code, res.out, res.err, m.read("adb-calls.log"))
+	}
+	if !strings.Contains(res.out, "设备已重新连接："+newAddr+"，继续采音。") {
+		t.Errorf("saved fallback already connected must not starve mDNS:\n%s", res.out)
+	}
+	calls := m.read("adb-calls.log")
+	if !strings.Contains(calls, "connect | "+oldAddr) {
+		t.Errorf("saved fallback should be attempted after initial mDNS rounds:\n%s", calls)
+	}
+	if !strings.Contains(calls, "connect | "+newAddr) {
+		t.Errorf("mDNS new port should still be attempted after saved already connected:\n%s", calls)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectMdnsPrefersSameIPMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	sameIPNewAddr := "192.168.50.2:40001"
+	otherAddr := "192.168.50.9:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt",
+		"adb-other._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+otherAddr+"\n"+
+			"adb-same._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+sameIPNewAddr)
+	m.write(t, "connect-serial.txt", sameIPNewAddr)
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "5")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "设备已重新连接："+sameIPNewAddr+"，继续采音。") {
+		t.Errorf("should reconnect to same-IP new port first:\n%s", res.out)
+	}
+	times := mockConnectTimesFor(t, m, sameIPNewAddr)
+	if len(times) == 0 {
+		t.Fatalf("same-IP candidate was not connected:\n%s", m.read("connect-times.log"))
+	}
+	if n := len(mockConnectTimesFor(t, m, otherAddr)); n != 0 {
+		t.Errorf("other-IP candidate should not be tried before same-IP candidate succeeds, attempts=%d", n)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectAllowsOtherIPWhenIdentityMatchesMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	otherAddr := "192.168.50.9:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-other._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+otherAddr)
+	m.write(t, "connect-serial.txt", otherAddr)
+	m.write(t, "serialno-map.txt", oldAddr+"=PHONE-A\n"+otherAddr+"=PHONE-A\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "5")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "设备已重新连接："+otherAddr+"，继续采音。") {
+		t.Errorf("should allow other-IP candidate when serialno matches:\n%s", res.out)
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastWirelessAddress != otherAddr || cfg.LastSerial != otherAddr {
+		t.Errorf("should persist reconnected other-IP address: %+v", cfg)
 	}
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
 
 func TestMainFlowReconnectRejectsDifferentPhoneMock(t *testing.T) {
 	m := setupMockRoot(t)
-	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
-	m.write(t, "connect-serial.txt", "adb-other._adb-tls-connect._tcp")
-	m.write(t, "serialno-map.txt", "192.168.50.2:40000=PHONE-A\nadb-other._adb-tls-connect._tcp=PHONE-B\n")
+	oldAddr := "192.168.50.2:40000"
+	otherAddr := "192.168.50.9:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-other._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+otherAddr)
+	m.write(t, "connect-serial.txt", otherAddr)
+	m.write(t, "serialno-map.txt", oldAddr+"=PHONE-A\n"+otherAddr+"=PHONE-B\n")
 	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
 
-	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "1", "-PauseOnError=false")
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "2", "-PauseOnError=false")
 	if res.code != 2 {
 		t.Fatalf("exit=%d want 2\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
-	for _, want := range []string{"身份信息与断开前的手机不一致", "等待 1 秒后设备仍未重新连接。"} {
+	for _, want := range []string{"身份信息与断开前的手机不一致", "等待 2 秒后设备仍未重新连接。"} {
 		if !strings.Contains(res.out, want) {
 			t.Errorf("output missing %q:\n%s", want, res.out)
 		}
@@ -317,10 +571,13 @@ func TestMainFlowReconnectRejectsDifferentPhoneMock(t *testing.T) {
 
 func TestMainFlowReconnectRechecksSDKMock(t *testing.T) {
 	m := setupMockRoot(t)
-	m.write(t, "devices.txt", "192.168.50.2:40000 device product:mock model:MockPhone device:mock transport_id:1\n")
-	m.write(t, "connect-serial.txt", "adb-mock-123._adb-tls-connect._tcp")
-	m.write(t, "serialno-map.txt", "192.168.50.2:40000=PHONE-SAME\nadb-mock-123._adb-tls-connect._tcp=PHONE-SAME\n")
-	m.write(t, "sdk-map.txt", "192.168.50.2:40000=34\nadb-mock-123._adb-tls-connect._tcp=29\n")
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-123._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "connect-serial.txt", newAddr)
+	m.write(t, "serialno-map.txt", oldAddr+"=PHONE-SAME\n"+newAddr+"=PHONE-SAME\n")
+	m.write(t, "sdk-map.txt", oldAddr+"=34\n"+newAddr+"=29\n")
 	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
 
 	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "5", "-PauseOnError=false")
@@ -336,6 +593,182 @@ func TestMainFlowReconnectRechecksSDKMock(t *testing.T) {
 	}
 	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
 		t.Errorf("dedicated adb server should be terminated on failure exit, pid=%d", serverPID)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectRestartsAdbServerWhenMdnsStaleMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-old._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+oldAddr)
+	m.write(t, "connect-fail-addrs.txt", oldAddr+"\n")
+	m.write(t, "mdns-after-restart.txt", "adb-mock-new._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "clear-wireless-on-server-restart.txt", "1\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "12")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	for _, want := range []string{
+		"重连 6 秒仍未成功，正在重启专用 ADB 服务以刷新 mDNS 缓存（第 1 次）",
+		"专用 ADB 服务已重启，继续发现设备。",
+		"设备已重新连接：" + newAddr + "，继续采音。",
+	} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("output missing %q:\n%s", want, res.out)
+		}
+	}
+	restarts := mockServerRestartTimes(t, m)
+	if len(restarts) != 1 {
+		t.Fatalf("expected 1 reconnect-time adb server restart, got %v", restarts)
+	}
+	disc := readMockUnixMilli(t, m, "disconnect-time.txt")
+	if delay := restarts[0] - disc; delay < 5000 || delay > 9500 {
+		t.Errorf("first server restart should happen about 6s after disconnect, got %dms", delay)
+	}
+	if n := strings.Count(m.read("server-calls.log"), "kill-server"); n != 2 {
+		t.Errorf("expected initial + one reconnect restart, kill-server calls=%d:\n%s", n, m.read("server-calls.log"))
+	}
+	adbCalls := m.read("adb-calls.log")
+	if strings.Contains(adbCalls, "disconnect") {
+		t.Errorf("stale-mDNS reconnect should not call adb disconnect:\n%s", adbCalls)
+	}
+	if !strings.Contains(adbCalls, "connect | "+newAddr) {
+		t.Errorf("should connect the refreshed mDNS port:\n%s", adbCalls)
+	}
+	lines := strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "-s | "+newAddr) {
+		t.Errorf("second scrcpy run should use refreshed wireless address:\n%s", m.read("scrcpy-calls.log"))
+	}
+	cfg := config.Load(filepath.Join(m.root, "config.json"), nil)
+	if cfg.LastWirelessAddress != newAddr || cfg.LastSerial != newAddr {
+		t.Errorf("unexpected config after stale-mDNS recovery: %+v", cfg)
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("restarted adb server should be terminated on normal exit, pid=%d", serverPID)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectRestartsAdbServerBoundedMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-old._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+oldAddr)
+	m.write(t, "connect-fail-addrs.txt", oldAddr+"\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\n")
+
+	start := time.Now()
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "20", "-PauseOnError=false")
+	if res.code != 2 {
+		t.Fatalf("exit=%d want 2\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if elapsed := time.Since(start); elapsed < 18*time.Second || elapsed > 30*time.Second {
+		t.Errorf("reconnect wait should stay bounded around 20s, took %s", elapsed)
+	}
+	if !strings.Contains(res.out, "等待 20 秒后设备仍未重新连接。") {
+		t.Errorf("output missing bounded timeout message:\n%s", res.out)
+	}
+	restarts := mockServerRestartTimes(t, m)
+	if len(restarts) != 2 {
+		t.Fatalf("expected 2 server restarts within 20s (about 6s and 12s), got %v\n%s", restarts, res.out)
+	}
+	disc := readMockUnixMilli(t, m, "disconnect-time.txt")
+	if delay := restarts[0] - disc; delay < 5000 || delay > 9500 {
+		t.Errorf("first restart should happen about 6s after disconnect, got %dms", delay)
+	}
+	if gap := restarts[1] - restarts[0]; gap < 5500 || gap > 8500 {
+		t.Errorf("restart interval should be about 6s, got %dms", gap)
+	}
+	if n := strings.Count(m.read("server-calls.log"), "kill-server"); n != 3 {
+		t.Errorf("expected initial + two reconnect restarts, kill-server calls=%d:\n%s", n, m.read("server-calls.log"))
+	}
+	if serverPID := m.serverPID(); serverPID == 0 || win.IsProcessAlive(serverPID) {
+		t.Errorf("restarted adb server should be terminated on failure exit, pid=%d", serverPID)
+	}
+	m.waitNoBorrowMic(t, 5*time.Second)
+}
+
+func TestMainFlowReconnectRestartServerJoinedJobStrongKillMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "mdns.txt", "adb-mock-old._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+oldAddr)
+	m.write(t, "connect-fail-addrs.txt", oldAddr+"\n")
+	m.write(t, "scrcpy-modes.txt", "exit2\n")
+
+	cmd := exec.Command(filepath.Join(m.root, "BorrowMic.exe"), "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "20", "-PauseOnError=false")
+	cmd.Env = m.env
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	}()
+
+	m.waitFor(t, 15*time.Second, func() bool {
+		return len(mockServerRestartTimes(t, m)) >= 1
+	}, "重连等待期间重启专用 ADB server")
+	m.waitFor(t, 3*time.Second, func() bool {
+		pid := m.serverPID()
+		return pid > 0 && win.IsProcessAlive(pid)
+	}, "重启后的 ADB server 存活")
+	restartedPID := m.serverPID()
+	if restartedPID == 0 {
+		t.Fatal("missing restarted adb server pid")
+	}
+	// 等重启回调完成 marker 写入和 Job 纳管，再模拟强杀主程序。
+	time.Sleep(900 * time.Millisecond)
+	if pid := m.serverPID(); pid != restartedPID {
+		t.Fatalf("restarted adb server pid changed before strong-kill check: got %d want %d", pid, restartedPID)
+	}
+
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cmd.Process.Wait()
+	m.waitFor(t, 5*time.Second, func() bool {
+		return !win.IsProcessAlive(restartedPID)
+	}, "强杀主程序后，重启并重新纳入 Job 的 ADB server 被内核清理")
+}
+
+func TestMainFlowReconnectUSBMock(t *testing.T) {
+	m := setupMockRoot(t)
+	serial := "USB-SERIAL-001"
+	m.write(t, "devices.txt", serial+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "usb-replug-serial.txt", serial)
+	m.write(t, "usb-replug-delay-ms.txt", "800")
+	m.write(t, "scrcpy-modes.txt", "exit2\nexit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-Mode", "Usb", "-WaitSec", "2", "-ReconnectSec", "6")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	if !strings.Contains(res.out, "设备已重新连接："+serial+"，继续采音。") {
+		t.Errorf("USB reconnect should wait for same serial to reappear:\n%s", res.out)
+	}
+	calls := m.read("adb-calls.log")
+	if strings.Contains(calls, "mdns | services") || strings.Contains(calls, "connect | ") {
+		t.Errorf("USB reconnect must not run mDNS or wireless connect:\n%s", calls)
+	}
+	if n := strings.Count(m.read("server-calls.log"), "kill-server"); n != 1 {
+		t.Errorf("USB reconnect must not restart adb server, kill-server calls=%d:\n%s", n, m.read("server-calls.log"))
+	}
+	if restarts := mockServerRestartTimes(t, m); len(restarts) != 0 {
+		t.Errorf("USB reconnect must have no reconnect-time server restarts, got %v", restarts)
+	}
+	lines := strings.Split(strings.TrimSpace(m.read("scrcpy-calls.log")), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "-s | "+serial) {
+		t.Errorf("second scrcpy run should use USB serial:\n%s", m.read("scrcpy-calls.log"))
 	}
 	m.waitNoBorrowMic(t, 5*time.Second)
 }
@@ -581,7 +1014,7 @@ func TestAddressRetryWhileWaitingMock(t *testing.T) {
 	}
 }
 
-func TestSavedWirelessSkipsMdnsConnectMock(t *testing.T) {
+func TestStartupPrefersMdnsOverSavedWirelessMock(t *testing.T) {
 	m := setupMockRoot(t)
 	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(`{"VirtualPair":"Steam","LastWirelessAddress":"192.168.50.2:40000"}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -595,11 +1028,69 @@ func TestSavedWirelessSkipsMdnsConnectMock(t *testing.T) {
 		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
 	}
 	calls := m.read("adb-calls.log")
-	if strings.Contains(calls, "connect | 192.168.50.2:40001") {
-		t.Errorf("saved wireless connect succeeded, must not probe mDNS candidate and risk duplicate transport:\n%s", calls)
+	if !strings.Contains(calls, "connect | 192.168.50.2:40001") {
+		t.Errorf("启动自动连接应优先尝试 mDNS 候选：\n%s", calls)
 	}
+	if strings.Contains(calls, "connect | 192.168.50.2:40000") {
+		t.Errorf("mDNS 已成功时不应再尝试保存的旧地址：\n%s", calls)
+	}
+	if !strings.Contains(m.read("scrcpy-calls.log"), "192.168.50.2:40001") {
+		t.Errorf("scrcpy 应使用 mDNS 新端口：\n%s", m.read("scrcpy-calls.log"))
+	}
+}
+
+func TestStartupFallsBackToSavedWirelessWhenMdnsEmptyMock(t *testing.T) {
+	m := setupMockRoot(t)
+	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(`{"VirtualPair":"Steam","LastWirelessAddress":"192.168.50.2:40000"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.write(t, "devices.txt", "")
+	m.write(t, "mdns.txt", "")
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	calls := m.read("adb-calls.log")
 	if !strings.Contains(calls, "connect | 192.168.50.2:40000") {
-		t.Errorf("expected saved wireless connect:\n%s", calls)
+		t.Errorf("mDNS 无候选时应回退尝试保存的旧地址：\n%s", calls)
+	}
+}
+
+func TestStartupSkipsHalfOpenWirelessAndUsesMdnsMock(t *testing.T) {
+	m := setupMockRoot(t)
+	oldAddr := "192.168.50.2:40000"
+	newAddr := "192.168.50.2:40001"
+	if err := os.WriteFile(filepath.Join(m.root, "config.json"), []byte(`{"VirtualPair":"Steam","LastWirelessAddress":"`+oldAddr+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.write(t, "devices.txt", oldAddr+" device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "getprop-bad-serials.txt", oldAddr+"\n")
+	m.write(t, "mdns.txt", "adb-mock._adb-tls-connect._tcp\t_adb-tls-connect._tcp\t"+newAddr)
+	m.write(t, "scrcpy-modes.txt", "exit0\n")
+
+	res := m.run(t, "", "-NoSwitchDefault", "-WaitSec", "2", "-ReconnectSec", "0")
+	if res.code != 0 {
+		t.Fatalf("exit=%d\nstdout:\n%s\nstderr:\n%s", res.code, res.out, res.err)
+	}
+	calls := m.read("adb-calls.log")
+	if !strings.Contains(calls, "connect | "+newAddr) {
+		t.Errorf("应跳过半开旧 transport 并连接 mDNS 新端口：\n%s", calls)
+	}
+	if strings.Contains(calls, "connect | "+oldAddr) {
+		t.Errorf("已知无响应的旧地址不应再尝试 connect：\n%s", calls)
+	}
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.TrimSpace(line) == "disconnect" {
+			t.Errorf("自动选择阶段不应调用 adb disconnect：\n%s", calls)
+		}
+	}
+	if !strings.Contains(res.out, "无响应的无线 ADB 设备") {
+		t.Errorf("缺少半开 transport 告警：\n%s", res.out)
+	}
+	if !strings.Contains(m.read("scrcpy-calls.log"), newAddr) {
+		t.Errorf("scrcpy 应连接 mDNS 新端口：\n%s", m.read("scrcpy-calls.log"))
 	}
 }
 

@@ -63,6 +63,33 @@ func TestParseFlags(t *testing.T) {
 	}
 }
 
+func TestIsDesktop(t *testing.T) {
+	cases := []struct {
+		args []string
+		want bool
+	}{
+		{nil, true},
+		{[]string{"-PauseOnError"}, true},
+		{[]string{"-Tray"}, true},
+		{[]string{"-Status"}, false},
+		{[]string{"-Pair"}, false},
+		{[]string{"-Clipboard"}, false},
+		{[]string{"-NoClipboard"}, false},
+		{[]string{"-Mode", "Usb"}, false},
+		{[]string{"-WaitSec", "5"}, false},
+		{[]string{"-Serial", "abc"}, false},
+	}
+	for _, c := range cases {
+		o, err := Parse(c.args)
+		if err != nil {
+			t.Fatalf("Parse(%v): %v", c.args, err)
+		}
+		if got := IsDesktop(&o); got != c.want {
+			t.Errorf("IsDesktop(%v)=%v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
 func TestParseValidation(t *testing.T) {
 	cases := [][]string{
 		{"-ScreenOff", "-KeepAwake"},

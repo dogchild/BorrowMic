@@ -61,18 +61,30 @@ func main() {
 	os.Exit(run())
 }
 
+func isVersionArg(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch strings.ToLower(args[0]) {
+	case "--version", "-version", "/version", "-v", "--v":
+		return true
+	default:
+		return false
+	}
+}
+
 func run() int {
 	args := os.Args[1:]
-	con := console.New()
-	if len(args) > 0 {
-		first := strings.ToLower(args[0])
-		if first == "--version" || first == "-version" || first == "/version" || first == "-v" || first == "--v" {
-			con.Plain("BorrowMic " + app.Version + " (Go)")
-			return 0
-		}
+	if isVersionArg(args) {
+		console.EnsureConsole()
+		con := console.New()
+		con.Plain("BorrowMic " + app.Version + " (Go)")
+		return 0
 	}
 	opts, err := cli.Parse(args)
 	if err != nil {
+		console.EnsureConsole()
+		con := console.New()
 		con.Bad(err.Error())
 		con.Plain(cli.Usage())
 		if pauseOnErrorFromRawArgs(args) {
@@ -82,15 +94,21 @@ func run() int {
 		}
 		return 1
 	}
-	if opts.Help {
-		con.Plain(cli.Usage())
-		return 0
-	}
 	exe, err := os.Executable()
 	if err != nil {
-		con.Bad("无法确定程序所在目录：" + err.Error())
+		console.EnsureConsole()
+		console.New().Bad("无法确定程序所在目录：" + err.Error())
 		return 1
 	}
 	root := filepath.Dir(exe)
+	// 无参数/仅 -Tray 走无窗口桌面模式（GUI 子系统构建下不会创建控制台）。
+	if cli.IsDesktop(&opts) {
+		return app.Run(&opts, root)
+	}
+	console.EnsureConsole()
+	if opts.Help {
+		console.New().Plain(cli.Usage())
+		return 0
+	}
 	return app.Run(&opts, root)
 }

@@ -19,6 +19,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
 $buildScript = Join-Path $root 'build.ps1'
 $exePath = Join-Path $root 'BorrowMic.exe'
+$uiExePath = Join-Path $root 'BorrowMicUI.exe'
 $scrcpyDir = Join-Path $root 'scrcpy'
 $lockPath = Join-Path $PSScriptRoot 'scrcpy.lock.json'
 $pwshExe = (Get-Process -Id $PID).Path
@@ -30,6 +31,7 @@ Write-Host '==> 构建 BorrowMic.exe'
 & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $buildScript
 if ($LASTEXITCODE -ne 0) { throw "build.ps1 失败，退出码 $LASTEXITCODE" }
 if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "构建未生成 $exePath" }
+if (-not (Test-Path -LiteralPath $uiExePath -PathType Leaf)) { throw "构建未生成 $uiExePath" }
 
 $versionOutput = (& $exePath --version 2>&1 | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) { throw "BorrowMic.exe --version 失败，退出码 $LASTEXITCODE" }
@@ -74,6 +76,7 @@ $stageDir = Join-Path $stageRoot $folderName
 New-Item -ItemType Directory -Path $stageDir | Out-Null
 
 Copy-Item -LiteralPath $exePath -Destination $stageDir
+Copy-Item -LiteralPath $uiExePath -Destination $stageDir
 foreach ($name in @('启动无线ADB配对.cmd', '恢复默认音频设备.cmd', 'README.md', 'LICENSE')) {
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $stageDir
 }
@@ -97,6 +100,7 @@ try {
 }
 foreach ($required in @(
     "$folderName/BorrowMic.exe",
+    "$folderName/BorrowMicUI.exe",
     "$folderName/启动无线ADB配对.cmd",
     "$folderName/恢复默认音频设备.cmd",
     "$folderName/README.md",
@@ -116,8 +120,9 @@ if ($entries | Where-Object { $_ -match '(^|/)config\.json$|(^|/)bin/|验收记�
 
 Remove-Item -LiteralPath $stageRoot -Recurse -Force
 Copy-Item -LiteralPath $exePath -Destination (Join-Path $dist 'BorrowMic.exe') -Force
+Copy-Item -LiteralPath $uiExePath -Destination (Join-Path $dist 'BorrowMicUI.exe') -Force
 
-$assetNames = @('BorrowMic.exe', $scrcpyAssetName, $portableZipName)
+$assetNames = @('BorrowMic.exe', 'BorrowMicUI.exe', $scrcpyAssetName, $portableZipName)
 $checksumLines = foreach ($name in $assetNames) {
     $hash = (Get-FileHash -LiteralPath (Join-Path $dist $name) -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $name"

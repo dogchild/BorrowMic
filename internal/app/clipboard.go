@@ -78,7 +78,9 @@ func clipboardToPhoneReady(adbPath, serial string) bool {
 	if serial == "" {
 		return true
 	}
-	out, _, err := adb.Run(adbPath, "-s", serial, "shell",
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, _, err := adb.RunContext(ctx, adbPath, "-s", serial, "shell",
 		"dumpsys power | grep mWakefulness=; dumpsys window | grep -E 'mKeyguardShowing=|mDreamingLockscreen='")
 	if err != nil {
 		return true
@@ -86,7 +88,8 @@ func clipboardToPhoneReady(adbPath, serial string) bool {
 	return clipboardScreenReady(out)
 }
 
-// clipboardRunner 管理随主采音会话生命周期运行的剪贴板同步。
+// clipboardRunner 管理传统命令行主流程（非桌面管理器）随采音会话运行的剪贴板同步。
+// 桌面后台已改用通用功能控制器，不再使用本类型。
 type clipboardRunner struct {
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -163,7 +166,8 @@ func (r *clipboardRunner) stop() {
 }
 
 // runClipboardOnly 对应 -Clipboard：不采集麦克风，仅常驻运行剪贴板双向同步。
-func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save func(*config.Config) error, con *console.Console) int {
+// 这是独立的命令行入口，不参与桌面功能热加载与会话编排。
+func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Config, save saveRuntimeFunc, con *console.Console) int {
 	fail := func(msg string) int {
 		con.Bad(msg)
 		return 1
@@ -221,24 +225,18 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 			connType = "无线"
 		}
 		con.Ok(fmt.Sprintf("设备：%s（Android %s，SDK %d）  %s %s", info.Model, info.Release, info.SDK, connType, device.Serial))
+		if err := saveConnectedDevice(cfg, device, info, save); err != nil {
+			return fail(err.Error())
+		}
 		if info.SDK < 30 || info.SDK == 0 {
 			return fail(fmt.Sprintf("手机 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
 		}
 
-		cfg.LastSerial = device.Serial
-		if device.Wireless {
-			cfg.LastMode = "Wireless"
-		} else {
-			cfg.LastMode = "Usb"
+		clipStopHint := "按 Ctrl+C 停止。"
+		if con.IsDesktopMode() {
+			clipStopHint = "退出请右键托盘图标选择“退出”。"
 		}
-		if device.Wireless && adb.IsIPPortSerial(device.Serial) {
-			cfg.LastWirelessAddress = device.Serial
-		}
-		if err := save(cfg); err != nil {
-			return fail(err.Error())
-		}
-
-		con.Plain("  剪贴板同步运行中：仅在手机亮屏并解锁时双向同步。按 Ctrl+C 停止。")
+		con.Plain("  剪贴板同步运行中：仅在手机亮屏并解锁时双向同步。" + clipStopHint)
 		con.Plain("")
 
 		serial := device.Serial
@@ -281,7 +279,12 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 		if serverGuard != nil {
 			serverGuard.verify(paths, con)
 		}
-		reconnected := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con)
+		reconnected, reconnectedInfo := adb.WaitDeviceReconnect(ctx, paths.Adb, *device, info, opts.ReconnectSec, cfg, con, func(rctx context.Context) bool {
+			if serverGuard == nil {
+				return false
+			}
+			return serverGuard.restart(rctx, paths, con)
+		})
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -289,12 +292,14 @@ func runClipboardOnly(ctx context.Context, opts *cli.Options, paths Paths, cfg *
 			con.Bad(fmt.Sprintf("等待 %d 秒后设备仍未重新连接。", opts.ReconnectSec))
 			return 1
 		}
-		reconnectedInfo := adb.GetDeviceInfo(paths.Adb, *reconnected)
-		if reconnectedInfo.SDK < 30 || reconnectedInfo.SDK == 0 {
-			return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", reconnectedInfo.SDK, reconnectedInfo.Release))
-		}
 		device = reconnected
 		info = reconnectedInfo
+		if err := saveConnectedDevice(cfg, device, info, save); err != nil {
+			con.Warn("保存重连后的设备信息失败：" + err.Error())
+		}
+		if info.SDK < 30 || info.SDK == 0 {
+			return fail(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；剪贴板同步需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
+		}
 		con.Ok(fmt.Sprintf("设备已重新连接：%s，继续剪贴板同步。", device.Serial))
 	}
 }

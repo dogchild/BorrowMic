@@ -222,10 +222,18 @@ func SwitchAudioToVirtual(pair Pair, statePath string) error {
 	if err := writeAudioStateFile(statePath, data); err != nil {
 		return err
 	}
+	// 备份写入后任何失败都自动回滚到原默认录音；若回滚也失败则保留备份并返回组合错误，
+	// 让上层退出清理/用户通过“恢复默认音频设备.cmd”仍能恢复。
+	rollback := func(cause error) error {
+		if _, restoreErr := RestoreAudioDefaults(statePath, true, nil); restoreErr != nil {
+			return fmt.Errorf("%w；自动回滚默认录音设备失败：%v", cause, restoreErr)
+		}
+		return cause
+	}
 	for role := 0; role <= 2; role++ {
 		hr := SetDefaultCaptureID(pair.Capture.ID, role)
 		if hr != 0 {
-			return fmt.Errorf("切换默认录音设备失败，HRESULT=0x%08X", uint32(hr))
+			return rollback(fmt.Errorf("切换默认录音设备失败，HRESULT=0x%08X", uint32(hr)))
 		}
 	}
 	expected := make([]expectedDefault, 0, 3)
@@ -233,7 +241,7 @@ func SwitchAudioToVirtual(pair Pair, statePath string) error {
 		expected = append(expected, expectedDefault{flow: flowCapture, role: role, want: pair.Capture.ID})
 	}
 	if err := waitForDefaultIDs(audioReadbackTimeout, audioReadbackInterval, expected, getDefaultID); err != nil {
-		return fmt.Errorf("切换后的默认录音设备与预期不一致（%s）。", err)
+		return rollback(fmt.Errorf("切换后的默认录音设备与预期不一致（%s）。", err))
 	}
 	return nil
 }
