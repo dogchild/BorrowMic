@@ -1,4 +1,4 @@
-import { Events } from "/wails/runtime.js";
+import { Events, Window as WailsWindow } from "/wails/runtime.js";
 import { UIService } from "./bindings/borrowmic/cmd/borrowmic-ui/index.js";
 
 const $ = (id) => document.getElementById(id);
@@ -50,6 +50,10 @@ const els = {
   logsStatus: $("logs-status"),
   logsView: $("logs-view"),
   toast: $("toast"),
+  titlebar: document.querySelector(".titlebar"),
+  winMin: $("win-min"),
+  winMax: $("win-max"),
+  winClose: $("win-close"),
 };
 
 const ACTIVE_STATES = ["pairing", "discovering", "connecting"];
@@ -92,6 +96,60 @@ function errText(e) {
   if (!e) return "未知错误";
   if (typeof e === "string") return e;
   return e.message || String(e);
+}
+
+// 无边框窗口的自定义顶栏：窗口按钮通过 Wails runtime 控制，图标随窗口最大化状态同步。
+function syncWindowMaximiseUi(maximised) {
+  const isMaximised = !!maximised;
+  document.documentElement.classList.toggle("window-maximised", isMaximised);
+  if (els.winMax) {
+    const label = isMaximised ? "还原" : "最大化";
+    els.winMax.setAttribute("aria-label", label);
+    els.winMax.title = label;
+  }
+}
+
+function refreshWindowMaximiseUi() {
+  return WailsWindow.IsMaximised().then(syncWindowMaximiseUi).catch(() => {});
+}
+
+function toggleWindowMaximise() {
+  return WailsWindow.ToggleMaximise().then(refreshWindowMaximiseUi).catch(() => {});
+}
+
+function initWindowControls() {
+  if (els.winMin) {
+    els.winMin.addEventListener("click", () => {
+      WailsWindow.Minimise().catch(() => {});
+    });
+  }
+  if (els.winMax) {
+    els.winMax.addEventListener("click", () => {
+      toggleWindowMaximise();
+    });
+  }
+  if (els.winClose) {
+    els.winClose.addEventListener("click", () => {
+      // 走 Wails 正常关闭流程，WindowClosing 钩子仍会先抓取窗口状态。
+      WailsWindow.Close().catch(() => {});
+    });
+  }
+  if (els.titlebar) {
+    els.titlebar.addEventListener("dblclick", (ev) => {
+      if (ev.target instanceof Element && ev.target.closest(".window-controls")) return;
+      toggleWindowMaximise();
+    });
+  }
+  refreshWindowMaximiseUi();
+  Events.On("common:WindowMaximise", () => syncWindowMaximiseUi(true));
+  Events.On("common:WindowUnMaximise", () => syncWindowMaximiseUi(false));
+  Events.On("common:WindowRestore", () => syncWindowMaximiseUi(false));
+  Events.On("common:WindowUnMinimise", () => {
+    refreshWindowMaximiseUi();
+  });
+  window.addEventListener("focus", () => {
+    refreshWindowMaximiseUi();
+  });
 }
 
 function toast(text, isError = false) {
@@ -986,5 +1044,6 @@ window.addEventListener("pagehide", () => {
   stopConnectPoll();
   stopLogs();
 });
+initWindowControls();
 switchTab("connect");
 loadInitialState();

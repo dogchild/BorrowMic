@@ -112,6 +112,7 @@ func main() {
 		Height:           restore.Height,
 		MinWidth:         minWindowWidth,
 		MinHeight:        minWindowHeight,
+		Frameless:        true,
 		BackgroundColour: application.NewRGB(26, 21, 50),
 		Windows: application.WindowsWindow{
 			Theme: application.Dark,

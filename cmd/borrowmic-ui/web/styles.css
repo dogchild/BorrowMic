@@ -70,34 +70,88 @@ button, input { font-family: inherit; }
   height: 100vh;
   display: flex;
   flex-direction: column;
-  padding: 0 24px;
 }
 
-/* 顶部品牌栏 */
-.topbar {
+/* 无边框窗口的紧凑顶栏：直接叠在页面渐变背景上 */
+.titlebar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 20px 2px 14px;
+  height: 64px;
+  padding: 2px 0 0 22px;
+  flex: 0 0 auto;
+  --wails-draggable: drag;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.titlebar-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+.titlebar-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  box-shadow: 0 4px 14px rgba(79, 124, 255, 0.32);
   flex: 0 0 auto;
 }
 
-.brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.titlebar-text { min-width: 0; }
+.titlebar-text h1 { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.2; letter-spacing: 0.2px; }
+.titlebar-text p { margin: 1px 0 0; color: var(--text-2); font-size: 13px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.brand-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 11px;
-  box-shadow: 0 6px 18px rgba(79, 124, 255, 0.35);
-  flex: 0 0 auto;
+.titlebar-actions { display: flex; align-items: center; align-self: stretch; gap: 8px; min-width: 0; }
+
+/* 窗口控制按钮：Windows 11 原生标题栏按钮风格，关闭按钮贴住右上角 */
+.window-controls {
+  display: flex;
+  align-self: stretch;
+  margin-left: 4px;
 }
+.window-controls, .window-controls * { --wails-draggable: no-drag; }
+.window-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #ece8ff;
+  cursor: default;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.window-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.window-btn:active { background: rgba(255, 255, 255, 0.05); }
+.window-btn-close:hover { background: #e81123; color: #fff; }
+.window-btn-close:active { background: #c50f1f; color: #fff; }
+.window-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
+.window-icon {
+  width: 10px;
+  height: 10px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.1;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  pointer-events: none;
+}
+.window-icon-restore { display: none; }
+html.window-maximised .window-icon-max { display: none; }
+html.window-maximised .window-icon-restore { display: block; }
 
-.brand-text { min-width: 0; }
-.brand h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: 0.2px; }
-.brand p { margin: 2px 0 0; color: var(--text-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.topbar-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+/* 顶栏下方的内容容器 */
+.app-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 24px 0;
+}
 
 .backend-badge {
   display: inline-flex;
@@ -738,7 +792,8 @@ input[type="text"]::placeholder { color: #7f78a0; }
 
 /* 窗口可缩放：窄宽度时收紧内边距，避免设备名与按钮挤压 */
 @media (max-width: 900px) {
-  .app { padding: 0 16px; }
+  .titlebar { padding-left: 18px; }
+  .app-body { padding: 4px 16px 0; }
   .card { padding: 14px 15px; }
   .card-head { gap: 10px; }
   .device-name { max-width: 240px; }
@@ -748,9 +803,10 @@ input[type="text"]::placeholder { color: #7f78a0; }
 
 /* 窗口较矮或高 DPI 缩放下仅压缩间距，不改动任何字号和行高，保持各 Tab 排版一致 */
 @media (max-height: 660px) {
-  .topbar { padding: 10px 2px 8px; }
-  .brand-icon { width: 36px; height: 36px; border-radius: 10px; }
-  .brand p { margin-top: 1px; }
+  .titlebar { height: 60px; }
+  .titlebar-brand { gap: 11px; }
+  .titlebar-icon { width: 32px; height: 32px; border-radius: 8px; }
+  .app-body { padding-top: 2px; }
   .tabs { padding: 3px; margin-bottom: 10px; }
   .tab { padding: 6px 18px; }
   .card { padding: 12px 15px; margin-bottom: 8px; }

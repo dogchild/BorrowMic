@@ -10,20 +10,33 @@
 </head>
 <body>
   <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <img src="./icon.png" alt="" class="brand-icon">
-        <div class="brand-text">
+    <header class="titlebar">
+      <div class="titlebar-brand">
+        <img src="./icon.png" alt="" class="titlebar-icon">
+        <div class="titlebar-text">
           <h1>借麦设置</h1>
           <p>BorrowMic · 把手机当作电脑麦克风</p>
         </div>
       </div>
-      <div class="topbar-right">
+      <div class="titlebar-actions">
         <span id="backend-badge" class="backend-badge offline">后台未运行</span>
         <span id="version" class="version"></span>
+        <div class="window-controls" role="group" aria-label="窗口控制">
+          <button id="win-min" class="window-btn" type="button" aria-label="最小化" title="最小化">
+            <svg class="window-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg>
+          </button>
+          <button id="win-max" class="window-btn" type="button" aria-label="最大化" title="最大化">
+            <svg class="window-icon window-icon-max" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx="0.6"/></svg>
+            <svg class="window-icon window-icon-restore" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.25 3.25V2.5c0-.35.28-.63.63-.63h4.62c.35 0 .63.28.63.63v4.62c0 .35-.28.63-.63.63h-.75"/><rect x="2.25" y="4.25" width="5.5" height="5.5" rx="0.6"/></svg>
+          </button>
+          <button id="win-close" class="window-btn window-btn-close" type="button" aria-label="关闭" title="关闭">
+            <svg class="window-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          </button>
+        </div>
       </div>
     </header>
 
+    <div class="app-body">
     <nav class="tabs" role="tablist" aria-label="设置分类">
       <button class="tab active" type="button" role="tab" data-tab="connect" aria-selected="true">连接</button>
       <button class="tab" type="button" role="tab" data-tab="features" aria-selected="false">功能</button>
@@ -186,6 +199,7 @@
         </section>
       </section>
     </main>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>
