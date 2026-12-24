@@ -210,6 +210,25 @@ func TestSyncLoopComputerToPhone(t *testing.T) {
 	}
 }
 
+func TestSyncLoopCancelReturnsContextCanceled(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		clip := &fakeClipboard{}
+		server, cancel, done := startSync(t, clip, make(chan Event, 1))
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				server.Close()
+				t.Fatalf("第 %d 次取消：err=%v want context.Canceled", i+1, err)
+			}
+		case <-time.After(2 * time.Second):
+			server.Close()
+			t.Fatalf("第 %d 次取消：syncLoop 未退出", i+1)
+		}
+		_ = server.Close()
+	}
+}
+
 func TestSyncLoopPhoneToComputer(t *testing.T) {
 	clip := &fakeClipboard{}
 	events := make(chan Event, 8)

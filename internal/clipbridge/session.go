@@ -108,11 +108,19 @@ func syncLoop(ctx context.Context, conn net.Conn, clip Clipboard, poll time.Dura
 	defer ticker.Stop()
 
 	for {
+		// ctx 取消会同时触发 watcher 关闭连接，reader 可能把连接关闭错误发到 incomingCh；
+		// select 可能随机选中任一就绪分支，因此先检查并统一返回 ctx.Err()。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case inc := <-incomingCh:
 			if inc.err != nil {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				return fmt.Errorf("剪贴板控制连接已断开：%w", inc.err)
 			}
 			switch inc.msg.Type {
@@ -157,6 +165,9 @@ func syncLoop(ctx context.Context, conn net.Conn, clip Clipboard, poll time.Dura
 			}
 			payload, truncated := EncodeSetClipboard(text)
 			if err := writeAll(conn, payload); err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
 				return fmt.Errorf("向手机发送剪贴板内容失败：%w", err)
 			}
 			sent := TruncateUTF8(text, MaxSetClipboardText)
