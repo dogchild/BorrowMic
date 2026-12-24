@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -188,6 +189,10 @@ func (i *Instance) Close() {
 // Run 启动托盘消息循环并阻塞，直到用户从托盘菜单选择“退出”。
 // 退出时先优雅关闭设置窗口，再调用 onExit 执行后台清理（可传 nil）。
 func Run(uiExePath string, onExit func()) error {
+	// 隐藏窗口及其消息队列与创建它的 OS 线程绑定；必须锁住当前线程，
+	// 否则 goroutine 在系统调用返回后迁移到其他 OS 线程，窗口会永久收不到托盘消息。
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	className, err := windows.UTF16PtrFromString("BorrowMicTrayHiddenWindow")
 	if err != nil {
 		return err

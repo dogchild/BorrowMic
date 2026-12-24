@@ -84,7 +84,7 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 - 剪贴板只在亮屏解锁时双向可用；不引入手机 App/输入法/无障碍、root 或常亮锁屏方案，不把锁屏描述为可用；锁屏/息屏时不打印误导性的“电脑 → 手机”成功日志（检测失败或字段缺失时默认保留日志）。
 - `config.json` 默认 `ClipboardSync=true`、`MicEnabled=true`、`StartInTray=false`；`-NoClipboard` 属于命令行模式，桌面关闭用设置页或 `ClipboardSync=false`；`-Clipboard` 与主会话共用会话锁。
 - 不把单台测试机设备名、探测数值或日期结论写进公开文档；未真机验证不得写成已验证。`README.md` 不引用 `AGENTS.md`；用户可见行为变化同步更新 `README.md` 和 `Docs/使用说明.md`。`README.md` 面向桌面软件用户，不介绍命令行运行方式或参数（构建命令除外）；命令行参数仅作为排障/维护附录写在《使用说明》中，不定位为对外集成接口。新增用户可见功能时，`README.md` 开头简介和「功能特点」必须同步体现新功能（当前简介需覆盖手机麦克风与剪贴板同步），开头简介不写两个 exe 的分工或 `BorrowMicUI.exe` 是设置页等实现细节。
-- 托盘保持纯 Go，不 import Wails/WebView2；两个 exe 都是 GUI 子系统，无参数桌面模式不创建控制台窗口；拉起 `BorrowMicUI.exe` 不得设置 `HideWindow`/`CREATE_NO_WINDOW`（其 `SW_HIDE` 会让 Wails 窗口隐藏启动）。托盘退出先 `WM_CLOSE` 设置窗口，超时再强杀。
+- 托盘保持纯 Go，不 import Wails/WebView2；两个 exe 都是 GUI 子系统，无参数桌面模式不创建控制台窗口；拉起 `BorrowMicUI.exe` 不得设置 `HideWindow`/`CREATE_NO_WINDOW`（其 `SW_HIDE` 会让 Wails 窗口隐藏启动）。托盘退出先 `WM_CLOSE` 设置窗口，超时再强杀。`tray.Run` 的隐藏窗口创建、消息循环与销毁必须在 `runtime.LockOSThread` 固定的同一 OS 线程执行，否则 goroutine 迁移会导致托盘右键/退出永久无响应。
 - 关闭设置窗口不等于退出后台；不得实现为退出进程。桌面唯一正常退出入口是托盘“退出”；强杀依赖 Job 结束 scrcpy/ADB server，遗留 `bin\audio-state.json` 由下次启动恢复。
 - 设置页依赖后台：`cmd/borrowmic-ui/main.go` 必须在创建 Wails/服务前用后台日志桥 `OpenClient` + `Ping` 检查 `BorrowMic.exe` 是否运行，后台未运行直接退出（退出码 1）；不得恢复“单独运行 `BorrowMicUI.exe` 配对/保存配置”的行为或文档口径。前端“功能全关禁用连接”判定使用后台实际生效的 `appliedMicEnabled`/`appliedClipboardSync`，且禁用状态必须纳入设备列表重绘键，避免仅功能变化时按钮状态不刷新。
 - Wails v3.1 在 Windows 关闭最后一个窗口时直接 `PostQuitMessage`，不触发 `OnShutdown`；`cmd/borrowmic-ui/main.go` 必须在 `wailsApp.Run()` 返回后显式调用幂等 `svc.Shutdown()`，结束临时拉起的 15037 server。
