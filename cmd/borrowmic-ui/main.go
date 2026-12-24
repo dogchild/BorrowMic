@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -44,7 +45,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	var win *application.WebviewWindow
+	var (
+		win   *application.WebviewWindow
+		winMu sync.RWMutex
+	)
 	wailsApp := application.New(application.Options{
 		Name:        "借麦设置",
 		Description: "BorrowMic 设置",
@@ -58,10 +62,13 @@ func main() {
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.borrowmic.settings",
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				if win != nil {
-					win.Restore()
-					win.Show()
-					win.Focus()
+				winMu.RLock()
+				w := win
+				winMu.RUnlock()
+				if w != nil {
+					w.Restore()
+					w.Show()
+					w.Focus()
 				}
 			},
 		},
@@ -73,6 +80,7 @@ func main() {
 		wailsApp.Event.Emit("pair:update", p)
 	})
 
+	winMu.Lock()
 	win = wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "借麦设置",
 		Width:            860,
@@ -81,6 +89,7 @@ func main() {
 		BackgroundColour: application.NewRGB(245, 247, 251),
 		URL:              "/",
 	})
+	winMu.Unlock()
 
 	err = wailsApp.Run()
 	// Wails v3.1 在 Windows 关闭最后一个窗口时会直接退出消息循环，不触发 OnShutdown；

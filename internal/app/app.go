@@ -73,6 +73,7 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 	}
 	saveProbe := func(c *config.Config) error {
 		return config.Update(paths.Config, func(latest *config.Config) error {
+			latest.VirtualPair = c.VirtualPair
 			latest.ProbePassed = c.ProbePassed
 			latest.ProbeAt = c.ProbeAt
 			return nil

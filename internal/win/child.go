@@ -76,6 +76,7 @@ type ChildProcess struct {
 	cmd      *exec.Cmd
 	pid      int
 	job      windows.Handle
+	jobMu    sync.Mutex
 	jobErr   error
 	lines    chan string
 	done     chan struct{}
@@ -248,10 +249,14 @@ func (c *ChildProcess) ExitCode() int {
 }
 
 func (c *ChildProcess) Kill() {
-	if c.job != 0 {
-		_ = windows.TerminateJobObject(c.job, 1)
+	c.jobMu.Lock()
+	job := c.job
+	if job != 0 {
+		_ = windows.TerminateJobObject(job, 1)
+		c.jobMu.Unlock()
 		return
 	}
+	c.jobMu.Unlock()
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 	}
@@ -263,11 +268,13 @@ func (c *ChildProcess) Close() {
 		if !c.HasExited() {
 			c.Kill()
 		}
+		c.jobMu.Lock()
 		if c.job != 0 {
 			_ = windows.TerminateJobObject(c.job, 1)
 			_ = windows.CloseHandle(c.job)
 			c.job = 0
 		}
+		c.jobMu.Unlock()
 		if !c.WaitForExit(3 * time.Second) {
 			if c.cmd != nil && c.cmd.Process != nil {
 				_ = c.cmd.Process.Kill()

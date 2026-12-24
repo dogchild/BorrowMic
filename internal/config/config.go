@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -156,6 +157,10 @@ func Update(path string, mutate func(*Config) error) error {
 	if mutate == nil {
 		return errors.New("config.Update: mutate 不能为空")
 	}
+	// Windows 命名互斥量属于线程：等待与释放必须发生在同一个 OS 线程上，
+	// 否则 goroutine 迁移后 ReleaseMutex 会失败，其他进程要一直等到 10 秒超时。
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	name, err := windows.UTF16PtrFromString(configMutexName)
 	if err != nil {
 		return err

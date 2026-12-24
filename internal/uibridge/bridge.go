@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -85,10 +86,12 @@ func ValidateConnectRequest(req ConnectRequest) error {
 
 // Hub 是固定容量的内存日志环形缓冲。
 type Hub struct {
-	mu      sync.Mutex
-	entries []Entry
-	next    int64
-	max     int
+	mu    sync.Mutex
+	buf   []Entry
+	start int
+	count int
+	next  int64
+	max   int
 }
 
 func NewHub(max int) *Hub {
@@ -101,27 +104,40 @@ func NewHub(max int) *Hub {
 func (h *Hub) Add(kind, text string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if len(h.buf) != h.max {
+		h.buf = make([]Entry, h.max)
+		h.start = 0
+		h.count = 0
+	}
 	h.next++
 	if kind == "" {
 		kind = "info"
 	}
-	h.entries = append(h.entries, Entry{
+	e := Entry{
 		Seq:  h.next,
 		Time: time.Now().Format("15:04:05"),
 		Kind: kind,
 		Text: text,
-	})
-	if len(h.entries) > h.max {
-		h.entries = append([]Entry(nil), h.entries[len(h.entries)-h.max:]...)
 	}
+	if h.count < h.max {
+		h.buf[(h.start+h.count)%h.max] = e
+		h.count++
+		return
+	}
+	h.buf[h.start] = e
+	h.start = (h.start + 1) % h.max
 }
 
 // Since 返回序号大于 since 的所有日志，以及当前最新序号。
 func (h *Hub) Since(since int64) ([]Entry, int64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := make([]Entry, 0, len(h.entries))
-	for _, e := range h.entries {
+	if since >= h.next || h.count == 0 {
+		return []Entry{}, h.next
+	}
+	out := make([]Entry, 0, h.count)
+	for i := 0; i < h.count; i++ {
+		e := h.buf[(h.start+i)%h.max]
 		if e.Seq > since {
 			out = append(out, e)
 		}
@@ -182,7 +198,8 @@ func StartWithControl(path string, hub *Hub, version string, pid int, control Co
 
 	requireToken := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-BorrowMic-Token") != token {
+			got := r.Header.Get("X-BorrowMic-Token")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -279,7 +296,15 @@ func StartWithControl(path string, hub *Hub, version string, pid int, control Co
 		writeJSON(w, map[string]any{"ok": true})
 	}))
 
-	b.server = &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+	b.server = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		// /api/features 会等待后台主循环完成热更新（最长约 20 秒），写超时需留出余量。
+		WriteTimeout:   30 * time.Second,
+		IdleTimeout:    30 * time.Second,
+		MaxHeaderBytes: 16 << 10,
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		_ = ln.Close()
 		return nil, err

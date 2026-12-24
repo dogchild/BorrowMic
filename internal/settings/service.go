@@ -265,7 +265,7 @@ func (s *Service) backendFeatureClient() (*uibridge.Client, error) {
 	if strings.TrimSpace(s.opts.BridgePath) == "" {
 		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
 	}
-	c, err := uibridge.OpenClient(s.opts.BridgePath, 10*time.Second)
+	c, err := uibridge.OpenClient(s.opts.BridgePath, 25*time.Second)
 	if err != nil {
 		return nil, errors.New("借麦后台未运行，请先启动 BorrowMic.exe")
 	}
@@ -670,8 +670,8 @@ func (s *Service) CancelPair() error {
 
 func (s *Service) beginJob(state, message string) (context.Context, error) {
 	s.pairMu.Lock()
-	defer s.pairMu.Unlock()
 	if s.pairRunning {
+		s.pairMu.Unlock()
 		return nil, errors.New("已有配对或连接任务正在进行，请先取消或等待完成")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -680,8 +680,10 @@ func (s *Service) beginJob(state, message string) (context.Context, error) {
 	s.pairStatus = PairStatus{State: state, Message: message, Logs: []string{}}
 	snap := clonePairStatus(s.pairStatus)
 	emit := s.emit
+	s.pairMu.Unlock()
+	// 同步发出首个状态事件，避免异步 goroutine 导致事件乱序，或在窗口关闭后继续调用 Wails Emit。
 	if emit != nil {
-		go emit(snap)
+		emit(snap)
 	}
 	return ctx, nil
 }
@@ -830,6 +832,8 @@ func (s *Service) Shutdown() {
 	s.pairMu.Lock()
 	cancel := s.pairCancel
 	running := s.pairRunning
+	// 窗口退出后不再向 Wails 派发配对事件（后台任务仍可把结果写回配置）。
+	s.emit = nil
 	s.pairMu.Unlock()
 	if running && cancel != nil {
 		cancel()

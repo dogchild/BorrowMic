@@ -240,7 +240,7 @@ func (m *desktopSessionManager) UpdateFeatures(req uibridge.FeatureRequest) erro
 	select {
 	case err := <-reply:
 		return err
-	case <-time.After(8 * time.Second):
+	case <-time.After(20 * time.Second):
 		return errors.New("后台更新功能超时，请稍后重试")
 	case <-runCtx.Done():
 		return errors.New("后台正在退出")
@@ -248,7 +248,9 @@ func (m *desktopSessionManager) UpdateFeatures(req uibridge.FeatureRequest) erro
 }
 
 func (m *desktopSessionManager) emitEvent(ev sessionEvent) {
+	m.mu.RLock()
 	ctx := m.runCtx
+	m.mu.RUnlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -626,6 +628,11 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 				if !mic && !clip {
 					pending = nil
 					setAllOffState()
+				} else if pending == nil {
+					// 旧任务正在取消但尚未收尾：先记下新的自动连接请求，
+					// 避免旧任务 finished 后停在 idle（例如快速关闭再开启功能、或功能失败后重开）。
+					pending = &pendingJob{kind: "auto"}
+					m.setSnapshot(uibridge.SessionState{State: sessionConnecting, Message: "正在寻找可用设备…"})
 				}
 				return nil
 			}

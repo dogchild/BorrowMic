@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"borrowmic/internal/adb"
@@ -13,6 +14,7 @@ import (
 // adbServerJob 管理本工具专用 ADB server 的退出清理 Job。
 // 它必须是独立于 scrcpy 的 Job：scrcpy 正常退出或重连时不能把 ADB server 一起结束。
 type adbServerJob struct {
+	mu         sync.Mutex
 	job        *win.KillOnCloseJob
 	pid        int
 	startTicks int64
@@ -27,16 +29,21 @@ func newAdbServerJob() (*adbServerJob, error) {
 	return &adbServerJob{job: job}, nil
 }
 
-func (s *adbServerJob) matches(pid int, ticks int64) bool {
+func (s *adbServerJob) matchesLocked(pid int, ticks int64) bool {
 	return s != nil && s.pid > 0 && s.pid == pid && s.startTicks == ticks
 }
 
 // protected 表示当前 server 已成功纳入退出清理 Job（强关时也能由内核结束）。
 func (s *adbServerJob) protected() bool {
-	return s != nil && s.job != nil && s.inJob
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.job != nil && s.inJob
 }
 
-func (s *adbServerJob) track(proc *win.ServerProc, inJob bool) {
+func (s *adbServerJob) trackLocked(proc *win.ServerProc, inJob bool) {
 	if s == nil || proc == nil {
 		return
 	}
@@ -45,17 +52,26 @@ func (s *adbServerJob) track(proc *win.ServerProc, inJob bool) {
 	s.inJob = inJob
 }
 
-func (s *adbServerJob) assignWithRetry(paths Paths, proc *win.ServerProc, con *console.Console) *win.ServerProc {
+func (s *adbServerJob) track(proc *win.ServerProc, inJob bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.trackLocked(proc, inJob)
+}
+
+func (s *adbServerJob) assignWithRetryLocked(paths Paths, proc *win.ServerProc, con *console.Console) *win.ServerProc {
 	if proc == nil {
 		return nil
 	}
 	if s.job == nil {
 		// 创建 Job 失败时仍记录 PID，正常退出时显式结束 server；强关无法自动清理。
-		s.track(proc, false)
+		s.trackLocked(proc, false)
 		return proc
 	}
 	if err := s.job.Assign(uint32(proc.ID)); err == nil {
-		s.track(proc, true)
+		s.trackLocked(proc, true)
 		return proc
 	} else {
 		con.Warn(fmt.Sprintf("未能将专用 ADB 服务（PID %d）纳入退出清理 Job（%v），正在重启 ADB 服务后重试……", proc.ID, err))
@@ -66,20 +82,22 @@ func (s *adbServerJob) assignWithRetry(paths Paths, proc *win.ServerProc, con *c
 	}
 	if err := s.job.Assign(uint32(proc.ID)); err != nil {
 		con.Warn(fmt.Sprintf("重启后的专用 ADB 服务（PID %d）仍无法纳入退出清理 Job（%v）；正常退出时会显式结束它，但强关时可能残留该 ADB 服务。", proc.ID, err))
-		s.track(proc, false)
+		s.trackLocked(proc, false)
 		return proc
 	}
-	s.track(proc, true)
+	s.trackLocked(proc, true)
 	return proc
 }
 
 // start 初始化专用 ADB server 并将其纳入退出清理 Job。返回（server 是否可用于继续运行, 是否执行过重启）。
 func (s *adbServerJob) start(paths Paths, con *console.Console) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	proc, restarted := adb.EnsureAdbServerMdnsOff(paths.Adb, paths.Marker, adb.ServerPort, con)
 	if proc == nil {
 		return false, restarted
 	}
-	assigned := s.assignWithRetry(paths, proc, con)
+	assigned := s.assignWithRetryLocked(paths, proc, con)
 	if assigned == nil {
 		return false, restarted
 	}
@@ -91,24 +109,26 @@ func (s *adbServerJob) start(paths Paths, con *console.Console) (bool, bool) {
 
 // restart 在 ctx 限定的时间内重启专用 ADB server，并把新进程重新纳入当前退出清理 Job。
 // 重启失败（未发现新 server）返回 false；纳管 Job 失败时仍记录新 PID 并告警，由正常退出显式结束兜底。
-// 这里不调用 assignWithRetry，避免一次重连周期内因纳管失败再次发起无界重启。
+// 这里不调用 assignWithRetryLocked，避免一次重连周期内因纳管失败再次发起无界重启。
 func (s *adbServerJob) restart(ctx context.Context, paths Paths, con *console.Console) bool {
 	if s == nil {
 		return false
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	proc := adb.RestartAdbServerContext(ctx, paths.Adb, paths.Marker, adb.ServerPort, con)
 	if proc == nil {
 		return false
 	}
 	if s.job != nil {
 		if err := s.job.Assign(uint32(proc.ID)); err == nil {
-			s.track(proc, true)
+			s.trackLocked(proc, true)
 			return true
 		} else if con != nil {
 			con.Warn(fmt.Sprintf("重启后的专用 ADB 服务（PID %d）无法纳入退出清理 Job（%v）；正常退出时会显式结束它，但强关时可能残留该 ADB 服务。", proc.ID, err))
 		}
 	}
-	s.track(proc, false)
+	s.trackLocked(proc, false)
 	return true
 }
 
@@ -118,8 +138,10 @@ func (s *adbServerJob) verify(paths Paths, con *console.Console) {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if adb.TestAdbServerMdnsOff(paths.Adb, paths.Marker, adb.ServerPort) {
-		if m, err := adb.ReadServerMarker(paths.Marker); err == nil && s.matches(m.PID, m.StartTimeUtcTicks) {
+		if m, err := adb.ReadServerMarker(paths.Marker); err == nil && s.matchesLocked(m.PID, m.StartTimeUtcTicks) {
 			return
 		}
 	}
@@ -128,7 +150,7 @@ func (s *adbServerJob) verify(paths Paths, con *console.Console) {
 	if proc == nil {
 		return
 	}
-	_ = s.assignWithRetry(paths, proc, con)
+	_ = s.assignWithRetryLocked(paths, proc, con)
 }
 
 func waitProcessExit(pid uint32, timeout time.Duration) bool {
@@ -148,6 +170,8 @@ func (s *adbServerJob) close() {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	pid := s.pid
 	inJob := s.inJob && s.job != nil
 	if s.job != nil {

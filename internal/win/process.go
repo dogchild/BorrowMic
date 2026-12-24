@@ -139,7 +139,22 @@ func ProcessCommandLine(pid uint32) (string, error) {
 	if strPtr == nil {
 		return "", nil
 	}
-	chars := unsafe.Slice((*uint16)(strPtr), int(length)/2)
+	// 内核返回的 UNICODE_STRING.Buffer 必须落在本次查询缓冲区范围内，避免畸形/异常结果导致越界读取。
+	base := uintptr(unsafe.Pointer(&buf[0]))
+	end := base + uintptr(len(buf))
+	addr := uintptr(strPtr)
+	if addr < base || addr >= end {
+		return "", errors.New("command line buffer out of range")
+	}
+	charCount := int(length) / 2
+	maxChars := int((end - addr) / 2)
+	if charCount > maxChars {
+		charCount = maxChars
+	}
+	if charCount <= 0 {
+		return "", nil
+	}
+	chars := unsafe.Slice((*uint16)(strPtr), charCount)
 	result := windows.UTF16ToString(chars)
 	runtime.KeepAlive(buf)
 	return result, nil
@@ -197,6 +212,9 @@ func FindListeningPID(port uint16) (uint32, error) {
 		return 0, errors.New("empty tcp table size")
 	}
 	buf := make([]byte, size)
+	if len(buf) < 4 {
+		return 0, errors.New("tcp table too small")
+	}
 	r1, _, _ = procGetExtendedTcpTable.Call(
 		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, afInet, tcpTableOwnerPIDListener, 0,
 	)

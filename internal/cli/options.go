@@ -50,6 +50,9 @@ func IsDesktop(o *Options) bool {
 	if o == nil {
 		return false
 	}
+	if o.Help {
+		return false
+	}
 	if o.Tray {
 		return true
 	}
@@ -215,12 +218,8 @@ func parseBool(s string) (bool, error) {
 }
 
 func isBoolLiteral(s string) bool {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "true", "false":
-		return true
-	default:
-		return false
-	}
+	_, err := parseBool(s)
+	return err == nil
 }
 
 func (o *Options) Validate() error {

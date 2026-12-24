@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"borrowmic/internal/audio"
 	"borrowmic/internal/config"
@@ -38,10 +39,11 @@ func (w *micWorker) Run(ctx context.Context, target deviceTarget) featureOutcome
 		return fatal(errors.New(audio.VirtualPairMissingMessage))
 	}
 
-	audioSwitched := false
 	routeID := ""
 	defer func() {
-		if !audioSwitched {
+		// 只要还留有本进程写入的音频备份，就说明默认录音可能被切到了虚拟声卡：
+		// 无论正常停止、失败还是切换中途回滚未完成，都再尝试恢复一次（无备份时为无操作）。
+		if _, err := os.Stat(env.paths.AudioState); err != nil {
 			return
 		}
 		if _, err := audio.RestoreAudioDefaults(env.paths.AudioState, false, con); err != nil {
@@ -54,7 +56,6 @@ func (w *micWorker) Run(ctx context.Context, target deviceTarget) featureOutcome
 		if err := audio.SwitchAudioToVirtual(*pair, env.paths.AudioState); err != nil {
 			return fatal(err)
 		}
-		audioSwitched = true
 		routeID = pair.Render.ID
 		con.Ok("已临时把系统默认录音（麦克风）切到虚拟声卡（默认播放/扬声器保持不变，断开或退出时自动恢复）。")
 	} else {

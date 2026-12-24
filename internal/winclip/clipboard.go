@@ -109,6 +109,26 @@ func SetText(text string) error {
 	buf := make([]uint16, len(units)+1)
 	copy(buf, units)
 
+	// 先分配并填充全局内存，再打开/清空剪贴板：分配失败时不会把用户原有剪贴板内容清空，
+	// 也缩短了剪贴板被本进程占用的时间。
+	hmem, _, e1 := procGlobalAlloc.Call(gmemMove, uintptr(len(buf))*2)
+	if hmem == 0 {
+		return fmt.Errorf("分配剪贴板内存失败：%s", winErrText(e1))
+	}
+	freeHmem := true
+	defer func() {
+		if freeHmem {
+			procGlobalFree.Call(hmem)
+		}
+	}()
+	ptr, _, e1 := procGlobalLock.Call(hmem)
+	if ptr == 0 {
+		return fmt.Errorf("锁定剪贴板内存失败：%s", winErrText(e1))
+	}
+	procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))*2)
+	runtime.KeepAlive(buf)
+	procGlobalUnlock.Call(hmem)
+
 	if err := open(); err != nil {
 		return err
 	}
@@ -117,24 +137,11 @@ func SetText(text string) error {
 	if r1, _, e1 := procEmptyClipboard.Call(); r1 == 0 {
 		return fmt.Errorf("清空剪贴板失败：%s", winErrText(e1))
 	}
-	hmem, _, e1 := procGlobalAlloc.Call(gmemMove, uintptr(len(buf))*2)
-	if hmem == 0 {
-		return fmt.Errorf("分配剪贴板内存失败：%s", winErrText(e1))
-	}
-	ptr, _, e1 := procGlobalLock.Call(hmem)
-	if ptr == 0 {
-		procGlobalFree.Call(hmem)
-		return fmt.Errorf("锁定剪贴板内存失败：%s", winErrText(e1))
-	}
-	procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))*2)
-	runtime.KeepAlive(buf)
-	procGlobalUnlock.Call(hmem)
-
 	if r1, _, e1 := procSetClipboardData.Call(cfUnicodeText, hmem); r1 == 0 {
-		// 只有 SetClipboardData 成功时内存所有权才转交给系统，失败需要自行释放。
-		procGlobalFree.Call(hmem)
 		return fmt.Errorf("写入剪贴板失败：%s", winErrText(e1))
 	}
+	// 只有 SetClipboardData 成功时内存所有权才转交给系统，失败需要由 defer 自行释放。
+	freeHmem = false
 	return nil
 }
 

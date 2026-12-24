@@ -34,6 +34,8 @@ const (
 	reconnectServerRestartMinLeft   = 5 * time.Second
 	adbConnectTimeout               = 5 * time.Second
 	adbGetpropTimeout               = 3 * time.Second
+	adbDevicesTimeout               = 3 * time.Second
+	adbMdnsTimeout                  = 3 * time.Second
 	targetProbeInterval             = time.Second
 	maxMdnsConnectAttempts          = 4
 )
@@ -92,6 +94,7 @@ func RunContext(ctx context.Context, adbPath string, args ...string) (string, in
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NO_WINDOW,
 	}
+	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return string(out), 0, nil
@@ -140,7 +143,17 @@ func ParseDevicesOutput(out string) []Device {
 }
 
 func GetDevices(adbPath string) []Device {
-	out, _, _ := Run(adbPath, "devices", "-l")
+	return GetDevicesContext(context.Background(), adbPath)
+}
+
+// GetDevicesContext 执行带超时的 adb devices，避免半开的 ADB server/transport 让调用方无限等待。
+func GetDevicesContext(parent context.Context, adbPath string) []Device {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, adbDevicesTimeout)
+	defer cancel()
+	out, _, _ := RunContext(ctx, adbPath, "devices", "-l")
 	return ParseDevicesOutput(out)
 }
 
@@ -161,11 +174,9 @@ func ParseMdnsCandidates(out string) []string {
 }
 
 func FindMdnsCandidates(adbPath string) []string {
-	out, _, err := Run(adbPath, "mdns", "services")
-	if err != nil {
-		return nil
-	}
-	return ParseMdnsCandidates(out)
+	ctx, cancel := context.WithTimeout(context.Background(), adbMdnsTimeout)
+	defer cancel()
+	return findMdnsCandidatesContext(ctx, adbPath)
 }
 
 func findMdnsCandidatesContext(ctx context.Context, adbPath string) []string {
@@ -238,6 +249,21 @@ func onlineWirelessCount(devices []Device) int {
 }
 
 func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address string, waitSec int, cfg *config.Config, con *console.Console) (*Device, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	savedWireless := func() string {
+		if cfg == nil {
+			return ""
+		}
+		return strings.TrimSpace(cfg.LastWirelessAddress)
+	}
+	savedSerial := func() string {
+		if cfg == nil {
+			return ""
+		}
+		return strings.TrimSpace(cfg.LastSerial)
+	}
 	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
 	triedSaved := false
 	var lastAddressAttempt time.Time
@@ -245,35 +271,43 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 	notice := ""
 
 	for {
-		if ctx != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if mode != "Usb" && address != "" && (lastAddressAttempt.IsZero() || time.Since(lastAddressAttempt) >= addressRetryInterval) {
 			lastAddressAttempt = time.Now()
 			_ = tryConnectWirelessContext(ctx, adbPath, address, cfg)
 		}
-		devices := GetDevices(adbPath)
+		devices := GetDevicesContext(ctx, adbPath)
 		if mode != "Usb" && address == "" && requestedSerial == "" {
 			onlineWireless := onlineWirelessCount(devices)
 			if onlineWireless == 0 {
 				connectedSaved := false
-				if !triedSaved && cfg.LastWirelessAddress != "" {
+				if !triedSaved && savedWireless() != "" {
 					triedSaved = true
-					if tryConnectWirelessContext(ctx, adbPath, cfg.LastWirelessAddress, cfg) {
+					if tryConnectWirelessContext(ctx, adbPath, savedWireless(), cfg) {
 						connectedSaved = true
 						lastDiscovery = time.Now()
-						devices = GetDevices(adbPath)
+						devices = GetDevicesContext(ctx, adbPath)
 						onlineWireless = onlineWirelessCount(devices)
 					}
 				}
 				if !connectedSaved && onlineWireless == 0 && time.Since(lastDiscovery) >= discoveryInterval {
 					lastDiscovery = time.Now()
-					for _, cand := range FindMdnsCandidates(adbPath) {
-						if cand != cfg.LastWirelessAddress {
+					mdnsCtx, cancel := context.WithTimeout(ctx, adbMdnsTimeout)
+					candidates := prioritizeMdnsCandidates(findMdnsCandidatesContext(mdnsCtx, adbPath), address)
+					cancel()
+					attempts := 0
+					for _, cand := range candidates {
+						if attempts >= maxMdnsConnectAttempts || ctx.Err() != nil {
+							break
+						}
+						if cand != savedWireless() {
+							attempts++
 							_ = tryConnectWirelessContext(ctx, adbPath, cand, cfg)
 						}
 					}
-					devices = GetDevices(adbPath)
+					devices = GetDevicesContext(ctx, adbPath)
 				}
 			}
 		}
@@ -309,10 +343,10 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 				d := usbReady[0]
 				return &d, nil
 			}
-			if mode != "Usb" && cfg.LastWirelessAddress != "" {
+			if mode != "Usb" && savedWireless() != "" {
 				var preferred []Device
 				for _, d := range ready {
-					if d.Serial == cfg.LastWirelessAddress {
+					if d.Serial == savedWireless() {
 						preferred = append(preferred, d)
 					}
 				}
@@ -321,10 +355,10 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 					return &d, nil
 				}
 			}
-			if cfg.LastSerial != "" {
+			if savedSerial() != "" {
 				var preferred []Device
 				for _, d := range ready {
-					if d.Serial == cfg.LastSerial {
+					if d.Serial == savedSerial() {
 						preferred = append(preferred, d)
 					}
 				}
@@ -380,8 +414,8 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 		}
 		select {
 		case <-time.After(700 * time.Millisecond):
-		case <-ctxDone(ctx):
-			return nil, context.Canceled
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 	return nil, fmt.Errorf(`未发现可用的 ADB 设备（已等待 %d 秒）。
@@ -476,7 +510,7 @@ func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInf
 			now := time.Now()
 			if lastProbe.IsZero() || now.Sub(lastProbe) >= targetProbeInterval {
 				lastProbe = now
-				for _, d := range GetDevices(adbPath) {
+				for _, d := range GetDevicesContext(ctx, adbPath) {
 					if d.State != "device" || d.Wireless || d.Serial != old.Serial {
 						continue
 					}
@@ -530,7 +564,7 @@ func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInf
 		// 只验收本轮由 mDNS 或旧地址兜底产生的候选，不主动探测 ADB 列表中的旧 transport。
 		if pendingAddr != "" {
 			var pendingDev *Device
-			for _, d := range GetDevices(adbPath) {
+			for _, d := range GetDevicesContext(ctx, adbPath) {
 				if d.State == "device" && d.Wireless && d.Serial == pendingAddr {
 					dev := d
 					pendingDev = &dev
@@ -567,7 +601,7 @@ func WaitDeviceReconnect(ctx context.Context, adbPath string, old Device, oldInf
 			if con != nil {
 				con.Warn(fmt.Sprintf("重连 6 秒仍未成功，正在重启专用 ADB 服务以刷新 mDNS 缓存（第 %d 次）……", restartCount))
 			}
-			rctx, cancel := context.WithTimeout(context.Background(), reconnectServerRestartTimeout)
+			rctx, cancel := context.WithTimeout(ctx, reconnectServerRestartTimeout)
 			ok := restartServer(rctx)
 			cancel()
 			lastRestart = time.Now()

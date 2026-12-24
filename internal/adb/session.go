@@ -115,7 +115,7 @@ func ConnectSavedWireless(ctx context.Context, adbPath string, rec config.Paired
 		if err := ctx.Err(); err != nil {
 			return nil, DeviceInfo{}, "", err
 		}
-		devices := GetDevices(adbPath)
+		devices := GetDevicesContext(ctx, adbPath)
 		wireless := wirelessCandidates(devices)
 		mismatch := false
 		for _, d := range wireless {
@@ -186,7 +186,9 @@ func ConnectSavedWireless(ctx context.Context, adbPath string, rec config.Paired
 			}
 			if lastDiscovery.IsZero() || time.Since(lastDiscovery) >= discoveryInterval {
 				lastDiscovery = time.Now()
-				candidates := FindMdnsCandidates(adbPath)
+				mdnsCtx, cancel := context.WithTimeout(ctx, adbMdnsTimeout)
+				candidates := findMdnsCandidatesContext(mdnsCtx, adbPath)
+				cancel()
 				candidates = prioritizeMdnsCandidates(candidates, savedAddr)
 				if len(candidates) > maxMdnsConnectAttempts {
 					candidates = candidates[:maxMdnsConnectAttempts]
@@ -242,7 +244,7 @@ func ResolveUSBTarget(ctx context.Context, adbPath, deviceID, serial string) (*D
 	}
 	deviceID = strings.TrimSpace(deviceID)
 	serial = strings.TrimSpace(serial)
-	devices := GetDevices(adbPath)
+	devices := GetDevicesContext(ctx, adbPath)
 	var candidates []Device
 	for _, d := range devices {
 		if d.Wireless || d.State != "device" {

@@ -78,7 +78,9 @@ func clipboardToPhoneReady(adbPath, serial string) bool {
 	if serial == "" {
 		return true
 	}
-	out, _, err := adb.Run(adbPath, "-s", serial, "shell",
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, _, err := adb.RunContext(ctx, adbPath, "-s", serial, "shell",
 		"dumpsys power | grep mWakefulness=; dumpsys window | grep -E 'mKeyguardShowing=|mDreamingLockscreen='")
 	if err != nil {
 		return true

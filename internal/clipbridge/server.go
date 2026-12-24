@@ -51,7 +51,10 @@ func DetectServerVersion(scrcpyPath string) string {
 	if scrcpyPath == "" {
 		return DefaultServerVersion
 	}
-	cmd := exec.Command(scrcpyPath, "--version")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, scrcpyPath, "--version")
+	cmd.WaitDelay = time.Second
 	cmd.SysProcAttr = &windows.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
@@ -144,6 +147,9 @@ func waitChildExit(child *win.ChildProcess, timeout time.Duration) {
 // Run 启动一个仅控制通道的 scrcpy-server 实例，并在 ctx 有效期间双向同步手机与 Windows 剪贴板。
 // 返回 nil/错误；由调用方决定是否重连。ctx 取消时返回 context.Canceled。
 func Run(ctx context.Context, o Options, clip Clipboard, rep Reporter) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if o.AdbPath == "" || o.Serial == "" || o.ServerPath == "" {
 		return errors.New("剪贴板同步参数不完整")
 	}

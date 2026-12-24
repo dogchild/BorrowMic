@@ -53,7 +53,10 @@ func defaultRouteMetrics() map[string]int {
 			routeExe = "route"
 		}
 	}
-	cmd := exec.Command(routeExe, "print", "-4")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, routeExe, "print", "-4")
+	cmd.WaitDelay = time.Second
 	cmd.SysProcAttr = &windows.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	out, err := cmd.Output()
 	if err != nil {
@@ -305,6 +308,8 @@ var rePaired = regexp.MustCompile(`(?i)Successfully paired`)
 
 const pairNeedConnectMessage = "没找到刚配对的 mDNS 服务（可能稍后才广播），请手动填写手机“无线调试”主页上显示的 IP 地址和端口（不是上面的配对端口）。"
 
+const adbPairTimeout = 20 * time.Second
+
 // PairWireless 执行非交互的无线 ADB 配对：校验地址 → adb pair → 等待 → 同 IP mDNS 自动连接 →（可选）手动连接地址兜底。
 func PairWireless(ctx context.Context, adbPath string, req PairRequest, rep PairReporter) (*PairResult, error) {
 	if ctx == nil {
@@ -327,9 +332,15 @@ func PairWireless(ctx context.Context, adbPath string, req PairRequest, rep Pair
 		return nil, &PairStageError{Stage: "pair", Message: "未输入配对码，已取消。"}
 	}
 	rep.stage("pairing", "正在配对："+addr+" ...")
-	out, _, runErr := RunContext(ctx, adbPath, "pair", addr, code)
+	pairCtx, pairCancel := context.WithTimeout(ctx, adbPairTimeout)
+	out, _, runErr := RunContext(pairCtx, adbPath, "pair", addr, code)
+	pairTimedOut := pairCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+	pairCancel()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if pairTimedOut {
+		return nil, &PairStageError{Stage: "pair", Message: "配对超时；请确认手机仍停留在无线调试配对弹窗、电脑与手机在同一 Wi-Fi 后重试。"}
 	}
 	text := strings.TrimSpace(out)
 	rep.log(text)
@@ -343,11 +354,16 @@ func PairWireless(ctx context.Context, adbPath string, req PairRequest, rep Pair
 	case <-time.After(900 * time.Millisecond):
 	}
 	rep.stage("discovering", "正在查找配对手机的服务……")
-	allCandidates := findMdnsCandidatesContext(ctx, adbPath)
+	mdnsCtx, mdnsCancel := context.WithTimeout(ctx, adbMdnsTimeout)
+	allCandidates := findMdnsCandidatesContext(mdnsCtx, adbPath)
+	mdnsCancel()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	candidates := sameHostCandidates(allCandidates, addr)
+	if len(candidates) > maxMdnsConnectAttempts {
+		candidates = candidates[:maxMdnsConnectAttempts]
+	}
 	if len(allCandidates) > 0 && len(candidates) == 0 {
 		rep.warn("发现 mDNS 候选，但 IP 与配对手机不一致；为避免连到其他手机，已跳过自动连接。")
 	}
@@ -356,7 +372,9 @@ func PairWireless(ctx context.Context, adbPath string, req PairRequest, rep Pair
 			return nil, ctx.Err()
 		}
 		rep.stage("connecting", "正在连接："+cand+" ...")
-		out, _, _ := RunContext(ctx, adbPath, "connect", cand)
+		connCtx, connCancel := context.WithTimeout(ctx, adbConnectTimeout)
+		out, _, _ := RunContext(connCtx, adbPath, "connect", cand)
+		connCancel()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -395,7 +413,9 @@ func ConnectWireless(ctx context.Context, adbPath, rawAddr string, hint *LanHint
 		return nil, &PairStageError{Stage: "connect", NeedConnectAddress: true, Message: err.Error()}
 	}
 	rep.stage("connecting", "正在连接："+addr+" ...")
-	out, _, _ := RunContext(ctx, adbPath, "connect", addr)
+	connCtx, connCancel := context.WithTimeout(ctx, adbConnectTimeout)
+	out, _, _ := RunContext(connCtx, adbPath, "connect", addr)
+	connCancel()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

@@ -349,7 +349,15 @@ function stopConnectPoll() {
   }
 }
 
+function isLogsForeground() {
+  return activeTab === "logs" && !document.hidden;
+}
+
 function startLogs() {
+  if (!isLogsForeground()) {
+    stopLogs();
+    return;
+  }
   if (!logsLoaded) {
     logsLoaded = true;
     els.logsView.replaceChildren();
@@ -929,14 +937,18 @@ window.addEventListener("blur", () => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopConnectPoll();
+    stopLogs();
     return;
   }
   if (activeTab === "connect") {
     startConnectPoll();
     refreshState(true);
   }
-  if (activeTab === "logs") pollLogs();
+  if (activeTab === "logs") startLogs();
 });
-window.addEventListener("pagehide", stopConnectPoll);
+window.addEventListener("pagehide", () => {
+  stopConnectPoll();
+  stopLogs();
+});
 switchTab("connect");
 loadInitialState();

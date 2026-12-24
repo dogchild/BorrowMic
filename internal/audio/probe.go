@@ -56,6 +56,20 @@ func playWAV(path string) {
 
 func hiddenCmd(exe string, args ...string) *exec.Cmd {
 	c := exec.Command(exe, args...)
+	c.WaitDelay = time.Second
+	c.SysProcAttr = &windows.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+	return c
+}
+
+func hiddenCmdContext(ctx context.Context, exe string, args ...string) *exec.Cmd {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c := exec.CommandContext(ctx, exe, args...)
+	c.WaitDelay = time.Second
 	c.SysProcAttr = &windows.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NO_WINDOW,
@@ -68,6 +82,13 @@ func probeCtxDone(ctx context.Context) <-chan struct{} {
 		return nil
 	}
 	return ctx.Done()
+}
+
+func contextOrBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) bool {
@@ -102,8 +123,11 @@ func TestVirtualPairLoopback(ctx context.Context, pair Pair) ProbeResult {
 	rec := filepath.Join(tmp, "rec.wav")
 	errLog := filepath.Join(tmp, "rec-err.txt")
 
-	gen := hiddenCmd(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=1000:duration=1.2", "-ar", "48000", "-ac", "2", tone)
-	if out, err := gen.CombinedOutput(); err != nil {
+	genCtx, genCancel := context.WithTimeout(contextOrBackground(ctx), 10*time.Second)
+	gen := hiddenCmdContext(genCtx, ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=1000:duration=1.2", "-ar", "48000", "-ac", "2", tone)
+	out, genErr := gen.CombinedOutput()
+	genCancel()
+	if genErr != nil {
 		return ProbeResult{Passed: false, Detail: "生成测试音失败：" + strings.TrimSpace(string(out))}
 	}
 	if _, err := os.Stat(tone); err != nil {
@@ -228,8 +252,10 @@ func TestVirtualPairLoopback(ctx context.Context, pair Pair) ProbeResult {
 	if _, err := os.Stat(rec); err != nil {
 		return ProbeResult{Passed: false, Detail: "没有生成录音文件"}
 	}
-	analyze := hiddenCmd(ffmpeg, "-hide_banner", "-i", rec, "-af", "volumedetect", "-f", "null", "-")
-	out, _ := analyze.CombinedOutput()
+	analyzeCtx, analyzeCancel := context.WithTimeout(contextOrBackground(ctx), 10*time.Second)
+	analyze := hiddenCmdContext(analyzeCtx, ffmpeg, "-hide_banner", "-i", rec, "-af", "volumedetect", "-f", "null", "-")
+	out, _ = analyze.CombinedOutput()
+	analyzeCancel()
 	text := string(out)
 	var maxDb, meanDb *float64
 	if m := reAnalyzeMax.FindStringSubmatch(text); len(m) == 2 {
