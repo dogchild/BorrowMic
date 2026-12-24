@@ -479,28 +479,23 @@ input[type="text"]::placeholder { color: #a6b0c0; }
   margin: 4px 0 2px;
 }
 
-/* 小屏幕/高 DPI 缩放下窗口可用高度较小时压缩功能页间距，避免底部按钮与说明被裁切 */
+/* 小屏幕/高 DPI 缩放下窗口可用高度较小时仅压缩间距，不改动任何字号和行高，保持各 Tab 排版一致 */
 @media (max-height: 700px) {
-  .topbar { padding: 8px 20px 4px; }
+  .topbar { padding: 8px 20px 5px; }
   .brand-icon { width: 36px; height: 36px; border-radius: 9px; }
-  .brand h1 { font-size: 18px; }
-  .brand p { margin-top: 1px; font-size: 12px; }
+  .brand p { margin-top: 1px; }
   .tabs { padding: 0 18px; margin: 1px 0 6px; }
   .tab { padding: 6px 14px 7px; }
   .content { padding: 2px 18px 8px; }
   .card { padding: 11px 14px 10px; margin-bottom: 8px; }
 
   #panel-features .card-head { margin-bottom: 6px; }
-  #panel-features .card-head h2 { font-size: 15px; line-height: 1.4; }
-  #panel-features .hint { margin-top: 1px; line-height: 1.4; }
+  #panel-features .hint { margin-top: 1px; }
   #panel-features .feature-list { gap: 5px; }
-  #panel-features .feature-row { padding: 6px 10px; gap: 9px; }
-  #panel-features .feature-row input[type="checkbox"] { margin-top: 1px; }
+  #panel-features .feature-row { padding: 5px 10px; gap: 9px; }
   #panel-features .feature-text { gap: 0; }
-  #panel-features .feature-title { font-size: 13.5px; line-height: 1.4; }
-  #panel-features .feature-desc { font-size: 12px; line-height: 1.35; }
   #panel-features .feature-actions { margin-top: 8px; }
-  #panel-features .footnote { margin: 2px 0 0; font-size: 11.5px; line-height: 1.35; }
+  #panel-features .footnote { margin: 2px 0 0; }
 }
 
 .toast {
