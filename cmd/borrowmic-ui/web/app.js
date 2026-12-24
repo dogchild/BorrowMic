@@ -86,6 +86,7 @@ let stateRefreshed = false;
 let stateRefreshQueued = false;
 let stateRefreshQueuedSilent = true;
 let lastDevicesKey = "";
+let lastRenderKey = "";
 
 function errText(e) {
   if (!e) return "未知错误";
@@ -168,8 +169,28 @@ async function refreshState(silent = false) {
   }
 }
 
+function renderKey() {
+  return JSON.stringify({
+    state,
+    pairStatus,
+    pairPanelOpen,
+    connectMode,
+    featureSaving,
+    featureDirty,
+    featureError,
+    featureDraft,
+    featureBaseline,
+    connectRequestBusy,
+    disconnectBusy,
+  });
+}
+
 function render() {
   if (!state) return;
+  // 轮询结果与本地界面状态都没变化时跳过整页 DOM 重写，避免无意义重绘与焦点/滚动位置抖动。
+  const key = renderKey();
+  if (key === lastRenderKey) return;
+  lastRenderKey = key;
   els.version.textContent = "v" + state.version;
   els.adbWarning.classList.toggle("hidden", !!state.adbReady);
   if (!state.adbReady) {
