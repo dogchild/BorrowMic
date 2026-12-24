@@ -522,6 +522,94 @@ func TestDesktopSessionHotFeaturesLazyInitAndAutoReconnectMock(t *testing.T) {
 	}
 }
 
+func TestDesktopSessionDisconnectAllWhenAllFeaturesOffMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.MicEnabled = true
+	cfg.ClipboardSync = false
+	cfg.LastWirelessAddress = "192.168.50.2:40001"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-A", Name: "手机A", Model: "MockPhone 2206123SC", Address: "192.168.50.2:40001",
+	}}
+	m.write(t, "devices.txt", "192.168.50.2:40001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40001=SN-A\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	waitDesktopState(t, rt.mgr, 5*time.Second, "自动连接 A 运行", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	pid := waitMockScrcpyRunning(t, m, 1)
+
+	// 运行中热关闭全部功能只停止会话、不执行 adb disconnect，无线 transport 可能残留。
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: false, ClipboardSync: false}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 4*time.Second, "热关闭全部功能后 idle", func(st uibridge.SessionState) bool {
+		return st.State == "idle" && strings.Contains(st.Message, "所有功能均已关闭")
+	})
+	m.waitFor(t, 5*time.Second, func() bool { return pid == 0 || !win.IsProcessAlive(pid) }, "热关闭后 scrcpy 退出")
+	if logs := m.read("adb-calls.log"); strings.Contains(logs, "\ndisconnect\n") || strings.HasPrefix(logs, "disconnect\n") {
+		t.Fatalf("热关闭全部功能本身不应执行 adb disconnect：\n%s", logs)
+	}
+
+	// 功能全关时仍允许“断开所有”，并真正清理残留无线连接。
+	if err := rt.mgr.RequestDisconnect(); err != nil {
+		t.Fatalf("功能全关时“断开所有”应被接受：%v", err)
+	}
+	waitDesktopState(t, rt.mgr, 3*time.Second, "功能全关时断开所有", func(st uibridge.SessionState) bool {
+		return st.State == "disconnected"
+	})
+	m.waitFor(t, 5*time.Second, func() bool {
+		logs := m.read("adb-calls.log")
+		return strings.Contains(logs, "\ndisconnect\n") || strings.HasPrefix(logs, "disconnect\n")
+	}, "功能全关时执行 adb disconnect")
+	m.waitFor(t, 5*time.Second, func() bool {
+		return !strings.Contains(m.read("devices.txt"), "192.168.50.2:40001")
+	}, "残留无线连接被清理")
+
+	// 前端已禁用连接，后端仍保留防线：功能全关时拒绝手动连接。
+	if err := rt.mgr.RequestConnect(uibridge.ConnectRequest{
+		DeviceID: "SN-A", DeviceName: "手机A", Connection: "wireless", Address: "192.168.50.2:40001",
+	}); err == nil || !strings.Contains(err.Error(), "均已关闭") {
+		t.Fatalf("功能全关时手动连接应被拒绝，err=%v", err)
+	}
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+}
+
+func TestDesktopSessionDisconnectAllWhenAllFeaturesOffAtStartupMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.MicEnabled = false
+	cfg.ClipboardSync = false
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	waitDesktopState(t, rt.mgr, 3*time.Second, "两项功能关闭时 idle", func(st uibridge.SessionState) bool {
+		return st.State == "idle" && strings.Contains(st.Message, "所有功能均已关闭")
+	})
+	if err := rt.mgr.RequestDisconnect(); err != nil {
+		t.Fatalf("两项功能关闭启动时“断开所有”应被接受：%v", err)
+	}
+	waitDesktopState(t, rt.mgr, 3*time.Second, "断开所有后 disconnected", func(st uibridge.SessionState) bool {
+		return st.State == "disconnected"
+	})
+	time.Sleep(200 * time.Millisecond)
+	// 未初始化专用 ADB server 时不应为了空断开临时拉起 adb（否则会留下无人纳管的 server）。
+	if calls := strings.TrimSpace(m.read("adb-calls.log")); calls != "" {
+		t.Fatalf("两项功能关闭启动时不应调用 adb：\n%s", calls)
+	}
+	if pid := m.serverPID(); pid != 0 {
+		t.Fatalf("两项功能关闭启动时不应拉起专用 ADB server，pid=%d", pid)
+	}
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+}
+
 func TestDesktopSessionHotFeaturesRejectAndManualDisconnectSuppressionMock(t *testing.T) {
 	m := setupMockRoot(t)
 	cfg := config.Default()

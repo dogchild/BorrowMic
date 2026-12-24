@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -13,6 +14,7 @@ import (
 	"borrowmic/internal/app"
 	"borrowmic/internal/brandicon"
 	"borrowmic/internal/settings"
+	"borrowmic/internal/uibridge"
 )
 
 //go:embed all:web
@@ -22,6 +24,15 @@ func init() {
 	application.RegisterEvent[settings.PairStatus]("pair:update")
 }
 
+// checkBackendRunning 确认常驻后台的日志桥可访问；设置页依赖后台运行，后台不在时直接退出。
+func checkBackendRunning(bridgePath string) error {
+	client, err := uibridge.OpenClient(bridgePath, time.Second)
+	if err != nil {
+		return err
+	}
+	return client.Ping()
+}
+
 func main() {
 	exe, err := os.Executable()
 	if err != nil {
@@ -29,6 +40,9 @@ func main() {
 	}
 	root := filepath.Dir(exe)
 	paths := app.ResolvePaths(root)
+	if err := checkBackendRunning(paths.Bridge); err != nil {
+		os.Exit(1)
+	}
 	adb.SetEnv(adb.ServerPort)
 
 	svc := settings.New(settings.Options{

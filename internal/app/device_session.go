@@ -20,6 +20,14 @@ func (m *desktopSessionManager) runDeviceJob(ctx context.Context, job *sessionJo
 			_ = m.rt.WaitAllCleanup(wctx)
 			cancel()
 		}
+		// 启动时两项功能都关闭不会初始化专用 ADB server。没有现成的 15037 server 时
+		// 不能为一次 adb disconnect 临时拉起无人纳管的 server；直接视为已断开。
+		if serverGuard == nil && len(adb.GetAdbServerProcesses(m.paths.Adb, adb.ServerPort)) == 0 {
+			if m.con != nil {
+				m.con.Info("当前未运行专用 ADB 服务，无需断开无线 ADB 连接。")
+			}
+			return uibridge.SessionState{State: sessionDisconnected, Message: "已断开所有连接"}
+		}
 		dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := adb.DisconnectAll(dctx, m.paths.Adb); err != nil {

@@ -131,6 +131,12 @@ function sessionInUse(s) {
   return ["connecting", "running", "reconnecting"].includes(s.state);
 }
 
+// 后台实际生效的麦克风与剪贴板开关均关闭时，前端禁用所有设备的“连接”按钮。
+function appliedFeaturesOff(st) {
+  if (!st || !st.backendAlive) return false;
+  return !st.appliedMicEnabled && !st.appliedClipboardSync;
+}
+
 function setBackendBadge(alive) {
   logsBackendAlive = !!alive;
   els.backendBadge.textContent = alive ? "后台运行中" : "后台未运行";
@@ -478,6 +484,7 @@ function formatAddress(d) {
 function renderDevices() {
   const devices = (state && state.devices) || [];
   const sess = sessionOf(state);
+  const featuresOff = appliedFeaturesOff(state);
   // 轮询结果未变化时跳过 DOM 重建，避免无效重绘和按钮焦点丢失。
   const key = JSON.stringify({
     devices,
@@ -485,6 +492,7 @@ function renderDevices() {
     sessionState: sess.state,
     busy: connectRequestBusy,
     disconnecting: disconnectBusy,
+    featuresOff,
   });
   if (key === lastDevicesKey) return;
   lastDevicesKey = key;
@@ -594,13 +602,16 @@ function deviceRow(d) {
   } else {
     connectBtn.textContent = "连接";
   }
-  connectBtn.disabled = connectRequestBusy || !state.backendAlive || d.active || connectBusy;
+  const featuresOff = appliedFeaturesOff(state);
+  connectBtn.disabled = connectRequestBusy || !state.backendAlive || d.active || connectBusy || featuresOff;
   if (d.active) {
     connectBtn.title = "当前会话正在使用该设备";
   } else if (connectBusy) {
     connectBtn.title = "正在连接其他设备，请稍候";
   } else if (!state.backendAlive) {
     connectBtn.title = "借麦后台未运行";
+  } else if (featuresOff) {
+    connectBtn.title = "所有功能均已关闭，请先在「功能」页开启至少一项功能并保存";
   } else {
     connectBtn.title = "连接此设备（会自动断开当前会话和其他无线连接）";
   }
@@ -634,6 +645,10 @@ async function connectSavedDevice(d) {
   if (connectRequestBusy || !state) return;
   if (!state.backendAlive) {
     toast("借麦后台未运行，请先启动 BorrowMic.exe", true);
+    return;
+  }
+  if (appliedFeaturesOff(state)) {
+    toast("所有功能均已关闭，请先在「功能」页开启至少一项功能并保存", true);
     return;
   }
   connectRequestBusy = true;

@@ -17,7 +17,7 @@ import (
 	"borrowmic/internal/session"
 )
 
-const Version = "1.1.0"
+const Version = "2.0.0"
 
 // saveRuntimeFunc 持久化运行时连接信息：Last* 字段与无线设备存档（USB 不入档）。
 type saveRuntimeFunc func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error

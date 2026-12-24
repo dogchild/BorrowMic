@@ -195,16 +195,13 @@ func (m *desktopSessionManager) RequestConnect(req uibridge.ConnectRequest) erro
 
 func (m *desktopSessionManager) RequestDisconnect() error {
 	m.mu.RLock()
-	started, fatal, micEnabled, clipEnabled := m.started, m.fatalErr, m.micEnabled, m.clipEnabled
+	started, fatal := m.started, m.fatalErr
 	m.mu.RUnlock()
 	if fatal != nil {
 		return fmt.Errorf("后台启动失败：%v", fatal)
 	}
 	if !started {
 		return errors.New("后台会话尚未就绪，请稍候重试")
-	}
-	if !micEnabled && !clipEnabled {
-		return errors.New("麦克风与剪贴板同步均已关闭")
 	}
 	select {
 	case m.cmdCh <- sessionCommand{kind: "disconnect"}:
