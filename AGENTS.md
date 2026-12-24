@@ -18,6 +18,7 @@ BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的�
   - 「日志」：后台从启动起写入内存环形缓冲（最近 2000 行），仅切到日志 Tab 时调用 `GetLogs(since)` 全量补齐并每 1.5 秒增量拉取，切走/隐藏/关闭即停；日志文本只能用 `textContent`，不得用 `innerHTML`。
 - 两项功能都关闭时启动，后台仍驻留托盘，不抢会话锁/不起 ADB server，直到保存开启至少一项才延迟初始化并自动连接；运行中热关闭全部功能会停止会话并恢复默认录音，但不自动执行用户式 `adb disconnect`。此时前端禁用所有设备行「连接」（含 USB），后端 `RequestConnect` 仍拒绝，`RequestDisconnect` 允许并由「断开所有」清理残留无线；启动全关且从未初始化专用 ADB server 时，若没有现成 15037 server 则跳过 `adb disconnect`，避免临时拉起无人纳管的 server。
 - 后台日志经 `internal/uibridge` 提供：环形缓冲 + 仅监听 `127.0.0.1` 随机端口和随机 token 的 HTTP（`/api/ping`、`/api/logs?since=` 及 `/api/session`、`/api/connect`、`/api/disconnect`、`/api/features` 控制端点），发现文件 `bin\ui-bridge.json` 带随机 `instance`，后台重启后前端据此重置游标并全量拉取；`console.NewLogOnly` 不写控制台，仅转发日志行。
+- 设置页窗口状态（正常尺寸、位置与最大化标记，DIP 坐标）保存在 `config.json` 的 `WindowPlacement`，仅由 `BorrowMicUI.exe` 在移动/缩放防抖结束、关闭窗口和 `wailsApp.Run()` 返回后通过 `config.Update` 写入；后台与 `-Status` 只读保留该字段。无记录时默认 980×720 居中，恢复时按当前屏幕工作区夹取并就近迁移屏幕，最小 860×600；最大化时保留正常尺寸，最小化不覆盖正常尺寸。
 - 支持 USB 与局域网无线 ADB；复用本机已有虚拟声卡（优先 `Steam Streaming Microphone`，其次 `VB-CABLE`），不安装驱动；两者都不存在时提示自行安装 VB-CABLE。运行时只临时切换默认录音（Capture），不修改默认播放（Render）；把 `scrcpy.exe` 输出按应用路由到虚拟输出端，退出恢复原默认录音。
 - 剪贴板同步：默认随借麦启动；可用 `-Clipboard` 单独运行（命令行）、`-NoClipboard`（命令行本次关闭）、设置页「功能」或 `config.json` 的 `ClipboardSync=false` 关闭；仅在手机亮屏并解锁时双向可用，锁屏/息屏两个方向均不支持。
 - 启动入口：`BorrowMic.exe`；`启动无线ADB配对.cmd`、`恢复默认音频设备.cmd` 分别对应 `-Pair`、`-RestoreAudio`，通过 `%~dp0` 定位同目录 exe。出错暂停 `-PauseOnError` 默认开启，`-PauseOnError=false` 关闭（包括参数解析错误路径）。
@@ -61,7 +62,7 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 
 桌面启动：`runDesktop` 抢单实例互斥 → 加载配置并迁移旧无线存档 → 构造 `desktopSessionManager` → `uibridge.StartWithControl` 启日志桥并后台运行会话循环 → 主线程运行托盘消息循环（托盘拉起 `BorrowMicUI.exe` 前日志桥已就绪）；`tray.Run(uiPath, cleanup)` 退出时先关闭设置窗口，再取消会话并等待清理（恢复音频、关 Job、释放锁），最后关闭日志桥并删除 `bin\ui-bridge.json`。`runWithConsole` 不自动拉起托盘。
 
-配置统一走 `config.Update`（命名互斥量 `Local\BorrowMicConfig` + 原子保存），主程序合并 `LastSerial`/`LastMode`/`LastWirelessAddress` 并在无线连接/重连成功时写入 `PairedDevices`（先落档再检查 SDK/虚拟声卡，USB 不保存），设置页只改功能开关或 `PairedDevices`/默认地址，CLI `-Pair` 只合并配对结果，避免整份覆盖。旧版只有 `LastWirelessAddress/LastSerial` 的记录经 `adb.EnsureLegacyWirelessSaved` 迁移为地址型 `PairedDevices`。
+配置统一走 `config.Update`（命名互斥量 `Local\BorrowMicConfig` + 原子保存），主程序合并 `LastSerial`/`LastMode`/`LastWirelessAddress` 并在无线连接/重连成功时写入 `PairedDevices`（先落档再检查 SDK/虚拟声卡，USB 不保存），设置页只改功能开关、`PairedDevices`/默认地址与 `WindowPlacement`，CLI `-Pair` 只合并配对结果，避免整份覆盖。旧版只有 `LastWirelessAddress/LastSerial` 的记录经 `adb.EnsureLegacyWirelessSaved` 迁移为地址型 `PairedDevices`。
 
 `-Pair`/`-Status`/`-RestoreAudio`/`-Probe`/`-Clipboard` 是独立命令行分支，不启动桌面后台；`-Status` 保持只读并输出 `ClipboardSync`、`MicEnabled` 与 `PairedDevices` 数量；`-Probe` 临时切换默认播放并恢复；`-RestoreAudio` 清理失效锁并恢复音频。
 

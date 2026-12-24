@@ -28,17 +28,27 @@ type PairedDevice struct {
 	LastConnectedAt string `json:"LastConnectedAt"`
 }
 
+// WindowPlacement 是设置页窗口上次关闭时的正常尺寸、位置与最大化状态（DIP 坐标）。
+type WindowPlacement struct {
+	X         int  `json:"X"`
+	Y         int  `json:"Y"`
+	Width     int  `json:"Width"`
+	Height    int  `json:"Height"`
+	Maximised bool `json:"Maximised,omitempty"`
+}
+
 type Config struct {
-	LastWirelessAddress string         `json:"LastWirelessAddress"`
-	VirtualPair         string         `json:"VirtualPair"`
-	ProbePassed         bool           `json:"ProbePassed"`
-	ProbeAt             string         `json:"ProbeAt"`
-	LastSerial          string         `json:"LastSerial"`
-	LastMode            string         `json:"LastMode"`
-	ClipboardSync       bool           `json:"ClipboardSync"`
-	MicEnabled          bool           `json:"MicEnabled"`
-	StartInTray         bool           `json:"StartInTray"`
-	PairedDevices       []PairedDevice `json:"PairedDevices"`
+	LastWirelessAddress string           `json:"LastWirelessAddress"`
+	VirtualPair         string           `json:"VirtualPair"`
+	ProbePassed         bool             `json:"ProbePassed"`
+	ProbeAt             string           `json:"ProbeAt"`
+	LastSerial          string           `json:"LastSerial"`
+	LastMode            string           `json:"LastMode"`
+	ClipboardSync       bool             `json:"ClipboardSync"`
+	MicEnabled          bool             `json:"MicEnabled"`
+	StartInTray         bool             `json:"StartInTray"`
+	PairedDevices       []PairedDevice   `json:"PairedDevices"`
+	WindowPlacement     *WindowPlacement `json:"WindowPlacement,omitempty"`
 }
 
 func Default() *Config {
