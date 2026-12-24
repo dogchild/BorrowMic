@@ -73,12 +73,13 @@ func stopStaleScrcpyProcesses(p Paths, con *console.Console) {
 		if !strings.EqualFold(proc.Name, "adb.exe") {
 			continue
 		}
-		cmdline, err := win.ProcessCommandLine(proc.PID)
-		if err != nil || !strings.Contains(cmdline, "com.genymobile.scrcpy.Server") {
-			continue
-		}
+		// 先按完整路径过滤，只对本项目 scrcpy\adb.exe 读取命令行。
 		exe, err := win.FullPath(proc.PID)
 		if err != nil || !win.SamePath(exe, p.Adb) {
+			continue
+		}
+		cmdline, err := win.ProcessCommandLine(proc.PID)
+		if err != nil || !strings.Contains(cmdline, "com.genymobile.scrcpy.Server") {
 			continue
 		}
 		parentAlive := proc.PPID != 0 && win.IsProcessAlive(proc.PPID)

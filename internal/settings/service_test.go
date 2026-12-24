@@ -303,7 +303,8 @@ func TestGetStateShowsSavedWirelessAndLiveUSBOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	bridgePath := filepath.Join(dir, "bin", "ui-bridge.json")
-	br, err := uibridge.Start(bridgePath, uibridge.NewHub(20), "test", os.Getpid())
+	ctrl := &testUIControl{session: uibridge.SessionState{State: "idle"}}
+	br, err := uibridge.StartWithControl(bridgePath, uibridge.NewHub(20), "test", os.Getpid(), ctrl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +332,7 @@ func TestGetStateShowsSavedWirelessAndLiveUSBOnly(t *testing.T) {
 
 	infoCalls := map[string]int{}
 	online := []adb.Device{
-		{Serial: "192.168.8.50:41000", State: "device", Wireless: true}, // 存档 B 的新地址，靠硬件序列号匹配
+		{Serial: "192.168.8.50:41000", State: "device", Wireless: true}, // 存档 B 的新地址：ADB 在线也不据此标在线
 		{Serial: "192.168.8.99:42000", State: "device", Wireless: true}, // 在线但未存档：不应出现在列表中
 		{Serial: "USB-SERIAL-A", State: "device", Wireless: false},      // USB 与存档 A 同硬件序列号，也只按 USB 展示
 	}
@@ -368,8 +369,8 @@ func TestGetStateShowsSavedWirelessAndLiveUSBOnly(t *testing.T) {
 	if d := byID["SN-A"]; d.Online || !d.Deletable || !d.Default {
 		t.Fatalf("存档 A 不应因 USB 插入而标成无线在线：%+v", d)
 	}
-	if d := byID["SN-B"]; !d.Online || !d.Deletable || d.Default {
-		t.Fatalf("存档 B 应按硬件序列号匹配为新地址在线：%+v", d)
+	if d := byID["SN-B"]; d.Online || d.Active || !d.Deletable || d.Default {
+		t.Fatalf("未作为当前会话连接的存档 B 应保持离线：%+v", d)
 	}
 	if d := byID["SN-C"]; d.Online || d.Name != "192.168.8.6:40003" {
 		t.Fatalf("存档 C 异常：%+v", d)
@@ -379,13 +380,49 @@ func TestGetStateShowsSavedWirelessAndLiveUSBOnly(t *testing.T) {
 			t.Fatalf("在线未存档无线设备不应混入列表：%+v", d)
 		}
 	}
+	if infoCalls["192.168.8.50:41000"] != 0 || infoCalls["192.168.8.99:42000"] != 0 || infoCalls["USB-SERIAL-A"] != 1 {
+		t.Fatalf("无线设备不应执行 getprop，仅 USB 读取信息：%+v", infoCalls)
+	}
 
-	// 第二次查询命中 getprop 缓存，不再重复启动 adb shell。
+	// 第二次查询命中 USB getprop 缓存，不再重复启动 adb shell。
 	if _, err := svc.GetState(); err != nil {
 		t.Fatal(err)
 	}
-	if infoCalls["192.168.8.50:41000"] != 1 || infoCalls["USB-SERIAL-A"] != 1 {
-		t.Fatalf("getprop 未缓存：%+v", infoCalls)
+	if infoCalls["USB-SERIAL-A"] != 1 {
+		t.Fatalf("USB getprop 未缓存：%+v", infoCalls)
+	}
+
+	// 当前后台会话连接的无线手机才标记为在线并 Active，仍然不执行无线 getprop。
+	ctrl.setSession(uibridge.SessionState{
+		State: "running", DeviceID: "SN-B", DeviceName: "手机B", Connection: "wireless",
+		Serial: "192.168.8.50:41000", Address: "192.168.8.50:41000",
+	})
+	st, err = svc.GetState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range st.Devices {
+		if d.ID == "SN-B" {
+			if !d.Online || !d.Active {
+				t.Fatalf("当前会话连接的存档 B 应在线且使用中：%+v", d)
+			}
+		} else if d.Connection == "wireless" && (d.Online || d.Active) {
+			t.Fatalf("其他存档无线应保持离线：%+v", d)
+		}
+	}
+	if infoCalls["192.168.8.50:41000"] != 0 {
+		t.Fatalf("会话在线判断不应触发无线 getprop：%+v", infoCalls)
+	}
+
+	ctrl.setSession(uibridge.SessionState{State: "disconnected"})
+	st, err = svc.GetState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range st.Devices {
+		if d.ID == "SN-B" && (d.Online || d.Active) {
+			t.Fatalf("断开后存档 B 应恢复离线：%+v", d)
+		}
 	}
 
 	// 拔出 USB 后条目立即消失；重新插入时重新读取设备信息。
@@ -549,7 +586,7 @@ func TestSessionControlMarksActiveAndProtectsDelete(t *testing.T) {
 	})
 	t.Cleanup(svc.Shutdown)
 
-	// 首屏本地存档立即显示，即使不查在线状态也必须体现当前会话使用中。
+	// 首屏本地存档立即显示，即使不查在线状态，当前会话使用中的无线手机也直接标记在线/使用中。
 	st, err := svc.GetSavedState()
 	if err != nil {
 		t.Fatal(err)
@@ -557,8 +594,8 @@ func TestSessionControlMarksActiveAndProtectsDelete(t *testing.T) {
 	if !st.BackendAlive || st.Session.State != "running" {
 		t.Fatalf("alive=%v session=%+v", st.BackendAlive, st.Session)
 	}
-	if len(st.Devices) != 1 || !st.Devices[0].Active || st.Devices[0].Online {
-		t.Fatalf("devices=%+v（应默认离线且标记 Active）", st.Devices)
+	if len(st.Devices) != 1 || !st.Devices[0].Active || !st.Devices[0].Online {
+		t.Fatalf("devices=%+v（当前会话使用的无线应标记在线且 Active）", st.Devices)
 	}
 
 	if err := svc.ConnectSavedDevice("SN-XIAOMI", "小米手机", "wireless", "", "192.168.8.4:38973"); err != nil {

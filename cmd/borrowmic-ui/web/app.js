@@ -522,7 +522,7 @@ function deviceRow(d) {
     title.appendChild(def);
   }
 
-  // 已保存无线设备默认显示离线，确认在线后更新；USB 行仅在线时出现。
+  // 已保存无线默认离线，当前后台会话连接的那台标为在线；USB 行仅在线时出现。
   if (d.online) {
     const online = document.createElement("span");
     online.className = "badge online";

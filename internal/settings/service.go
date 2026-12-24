@@ -132,32 +132,33 @@ func (s *Service) SetEmitter(fn func(PairStatus)) {
 
 func (s *Service) Hint() *adb.LanHint { return s.hint }
 
-// GetSavedState 只读取本地配置、已保存无线手机与配对状态，不查询在线设备或执行 getprop；
-// 用于设置页打开瞬间先显示本地存档，之后再异步刷新在线状态。
+// GetSavedState 只读取本地配置、已保存无线手机与配对状态，不查询 ADB 或执行 getprop；
+// 用于设置页打开瞬间先显示本地存档，当前后台会话正在使用的那台标记为在线，其余无线默认离线。
 func (s *Service) GetSavedState() (*State, error) {
 	cfg := s.loadConfigForDisplay()
 	st := s.baseState(cfg)
 	st.Devices = buildDeviceList(cfg, nil, false)
-	applySessionActive(st.Devices, st.Session)
+	applySessionState(st.Devices, st.Session)
 	s.fillPair(st)
 	return st, nil
 }
 
-// GetState 汇总当前配置、已保存无线手机、当前在线设备和配对任务状态。
+// GetState 汇总当前配置、已保存无线手机、当前在线 USB 设备和配对任务状态。
+// 已保存无线手机默认离线，只根据后台会话快照标记当前连接的那台为在线；
+// USB 设备没有存档，仍需通过 ADB 实时查询并展示，设备信息按序列号缓存。
 func (s *Service) GetState() (*State, error) {
 	cfg := s.loadConfigForDisplay()
 	st := s.baseState(cfg)
 	// 只有常驻后台正在运行时才查询在线设备：复用后台管理的 15037 ADB server，
 	// 也避免后台被强杀后设置页轮询又自行拉起无人清理的 ADB server。
-	// getprop 结果按序列号缓存：在线期间型号/版本不会变，轮询不再反复启动 adb shell。
-	var online []onlineDevice
+	var usbOnline []onlineDevice
 	if st.AdbReady && st.BackendAlive {
 		s.stateMu.Lock()
-		online = s.queryOnlineLocked()
+		usbOnline = s.queryUSBDevicesLocked()
 		s.stateMu.Unlock()
 	}
-	st.Devices = buildDeviceList(cfg, online, true)
-	applySessionActive(st.Devices, st.Session)
+	st.Devices = buildDeviceList(cfg, usbOnline, true)
+	applySessionState(st.Devices, st.Session)
 	s.fillPair(st)
 	return st, nil
 }
@@ -217,7 +218,7 @@ func sessionActiveState(state string) bool {
 	return false
 }
 
-func applySessionActive(devices []SavedDevice, sess uibridge.SessionState) {
+func applySessionState(devices []SavedDevice, sess uibridge.SessionState) {
 	if !sessionActiveState(sess.State) {
 		return
 	}
@@ -227,10 +228,24 @@ func applySessionActive(devices []SavedDevice, sess uibridge.SessionState) {
 			continue
 		}
 		match := sess.DeviceID != "" && d.ID == sess.DeviceID
-		if !match && d.Connection == "usb" && sess.Serial != "" && d.Address == sess.Serial {
+		if !match && sess.Serial != "" && d.Address == sess.Serial {
 			match = true
 		}
-		d.Active = match
+		if d.Connection == "wireless" {
+			if !match && sess.Address != "" && d.Address == sess.Address {
+				match = true
+			}
+			if !match && sess.Serial != "" && d.ID == sess.Serial {
+				match = true
+			}
+		}
+		if !match {
+			continue
+		}
+		d.Active = true
+		if d.Connection == "wireless" {
+			d.Online = true
+		}
 	}
 }
 
@@ -321,9 +336,8 @@ func (s *Service) fillPair(st *State) {
 }
 
 // buildDeviceList 组装已保存无线设备（始终来自本地存档，默认离线）以及可选的在线 USB 设备。
-func buildDeviceList(cfg *config.Config, online []onlineDevice, includeUSB bool) []SavedDevice {
+func buildDeviceList(cfg *config.Config, usbOnline []onlineDevice, includeUSB bool) []SavedDevice {
 	devices := []SavedDevice{}
-	matched := make([]bool, len(online))
 	for _, d := range cfg.PairedDevices {
 		name := strings.TrimSpace(d.Name)
 		if name == "" {
@@ -332,7 +346,7 @@ func buildDeviceList(cfg *config.Config, online []onlineDevice, includeUSB bool)
 		if name == "" {
 			name = d.Address
 		}
-		item := SavedDevice{
+		devices = append(devices, SavedDevice{
 			ID:              d.ID,
 			Name:            name,
 			Model:           d.Model,
@@ -344,36 +358,14 @@ func buildDeviceList(cfg *config.Config, online []onlineDevice, includeUSB bool)
 			Connection:      "wireless",
 			Deletable:       true,
 			Default:         d.Address != "" && d.Address == cfg.LastWirelessAddress,
-		}
-		for i, od := range online {
-			if matched[i] || !matchSavedWireless(d, od.dev, od.info) {
-				continue
-			}
-			item.Online = true
-			matched[i] = true
-			if item.Model == "" {
-				item.Model = od.info.Model
-			}
-			if item.Release == "" {
-				item.Release = od.info.Release
-			}
-			if item.SDK == 0 {
-				item.SDK = od.info.SDK
-			}
-			if item.Name == "" {
-				item.Name = strings.TrimSpace(od.info.Model)
-			}
-			break
-		}
-		devices = append(devices, item)
+		})
 	}
 	if !includeUSB {
 		return devices
 	}
-	// 在线无线设备必须已经在存档中（后台连接成功时自动归档）；这里不再把“在线但未保存”的无线设备混进列表。
-	// USB 只实时展示当前插着的设备，不写入存档，拔出后自然消失。
-	for i, od := range online {
-		if matched[i] || od.dev.Wireless {
+	// USB 只实时展示当前插着的设备，不写入存档，拔出后自然消失；已保存无线是否在线由会话快照决定。
+	for _, od := range usbOnline {
+		if od.dev.Wireless {
 			continue
 		}
 		info := od.info
@@ -406,13 +398,14 @@ type onlineDevice struct {
 	info adb.DeviceInfo
 }
 
-// queryOnlineLocked 返回当前在线（state=device）设备；调用方必须持有 stateMu。
-func (s *Service) queryOnlineLocked() []onlineDevice {
+// queryUSBDevicesLocked 返回当前在线（state=device）的 USB 设备并读取/缓存设备信息；
+// 无线设备完全交给后台会话快照判断，这里不查询也不执行 getprop。调用方必须持有 stateMu。
+func (s *Service) queryUSBDevicesLocked() []onlineDevice {
 	devices := s.getDevices(s.opts.AdbPath)
 	cache := make(map[string]adb.DeviceInfo, len(devices))
-	online := make([]onlineDevice, 0, len(devices))
+	usb := make([]onlineDevice, 0, len(devices))
 	for _, dev := range devices {
-		if dev.State != "device" {
+		if dev.State != "device" || dev.Wireless {
 			continue
 		}
 		key := dev.Serial
@@ -420,32 +413,14 @@ func (s *Service) queryOnlineLocked() []onlineDevice {
 		if !ok {
 			info = s.getDeviceInfo(s.opts.AdbPath, dev)
 		}
-		// 设备信息完全为空通常是刚连上/瞬间读取失败，不缓存，下一次轮询再重试。
+		// 设备信息完全为空通常是刚插上/瞬间读取失败，不缓存，下一次轮询再重试。
 		if strings.TrimSpace(info.SerialNo) != "" || strings.TrimSpace(info.Model) != "" || info.SDK != 0 {
 			cache[key] = info
 		}
-		online = append(online, onlineDevice{dev: dev, info: info})
+		usb = append(usb, onlineDevice{dev: dev, info: info})
 	}
 	s.infoCache = cache
-	return online
-}
-
-// matchSavedWireless 判断在线无线设备是否对应某条存档记录：优先硬件序列号，其次当前连接地址/旧地址。
-// USB 在线设备不参与无线存档匹配，避免同一台手机插线时被误标成无线在线。
-func matchSavedWireless(d config.PairedDevice, dev adb.Device, info adb.DeviceInfo) bool {
-	if !dev.Wireless {
-		return false
-	}
-	id := strings.TrimSpace(d.ID)
-	if id != "" {
-		if sn := strings.TrimSpace(info.SerialNo); sn != "" && sn == id {
-			return true
-		}
-		if dev.Serial == id {
-			return true
-		}
-	}
-	return d.Address != "" && dev.Serial == d.Address
+	return usb
 }
 
 // SetFeatures 保存功能开关（兼容旧调用；新设置页使用 SaveFeatures 保存并热应用）。

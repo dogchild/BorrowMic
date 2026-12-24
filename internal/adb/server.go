@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"borrowmic/internal/console"
@@ -54,12 +55,34 @@ func TestAdbServerMdnsOff(adbPath, markerPath string, port int) bool {
 	return true
 }
 
+var (
+	reAdbForkServer = regexp.MustCompile(`(?i)(^|[\s"])fork-server([\s"]|$)`)
+	adbPortRegexps  sync.Map // map[int]*regexp.Regexp
+)
+
+func adbPortRegexp(port int) *regexp.Regexp {
+	if v, ok := adbPortRegexps.Load(port); ok {
+		return v.(*regexp.Regexp)
+	}
+	re := regexp.MustCompile(`(?i)(^|[\s"])tcp:(?:[^:\s"]+:)?` + strconv.Itoa(port) + `([\s"]|$)`)
+	actual, _ := adbPortRegexps.LoadOrStore(port, re)
+	return actual.(*regexp.Regexp)
+}
+
 func GetAdbServerProcesses(adbPath string, port int) []win.ServerProc {
-	procs, err := win.ListProcesses()
 	var result []win.ServerProc
+	// 快速路径：专用端口通常只有一个监听中的 adb.exe，先按监听端口定位 PID 并校验路径/启动时间，
+	// 避免每次状态查询或清理检查都枚举全部进程。查不到时再回退全量扫描。
+	if pid, err := win.FindListeningPID(uint16(port)); err == nil && pid > 0 {
+		if path, err := win.FullPath(pid); err == nil && win.SamePath(path, adbPath) && strings.EqualFold(filepath.Base(path), "adb.exe") {
+			if ticks, err := win.ProcessStartTicks(pid); err == nil {
+				return []win.ServerProc{{ID: int(pid), StartTimeUtcTicks: ticks}}
+			}
+		}
+	}
+	procs, err := win.ListProcesses()
 	if err == nil {
-		forkRe := regexp.MustCompile(`(?i)(^|[\s"])fork-server([\s"]|$)`)
-		portRe := regexp.MustCompile(`(?i)(^|[\s"])tcp:(?:[^:\s"]+:)?` + strconv.Itoa(port) + `([\s"]|$)`)
+		portRe := adbPortRegexp(port)
 		for _, p := range procs {
 			if !strings.EqualFold(p.Name, "adb.exe") {
 				continue
@@ -72,7 +95,7 @@ func GetAdbServerProcesses(adbPath string, port int) []win.ServerProc {
 			if err != nil || cmdline == "" {
 				continue
 			}
-			if !forkRe.MatchString(cmdline) || !portRe.MatchString(cmdline) {
+			if !reAdbForkServer.MatchString(cmdline) || !portRe.MatchString(cmdline) {
 				continue
 			}
 			ticks, err := win.ProcessStartTicks(p.PID)
@@ -80,16 +103,6 @@ func GetAdbServerProcesses(adbPath string, port int) []win.ServerProc {
 				continue
 			}
 			result = append(result, win.ServerProc{ID: int(p.PID), StartTimeUtcTicks: ticks})
-		}
-	}
-	if len(result) == 0 {
-		if pid, err := win.FindListeningPID(uint16(port)); err == nil && pid > 0 {
-			path, err := win.FullPath(pid)
-			if err == nil && win.SamePath(path, adbPath) && strings.EqualFold(filepath.Base(path), "adb.exe") {
-				if ticks, err := win.ProcessStartTicks(pid); err == nil {
-					result = append(result, win.ServerProc{ID: int(pid), StartTimeUtcTicks: ticks})
-				}
-			}
 		}
 	}
 	win.SortServerProcsByStartDesc(result)

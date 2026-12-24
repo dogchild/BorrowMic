@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -34,12 +35,9 @@ type ProbeResult struct {
 }
 
 func FindFfmpegPath() string {
+	// 只从全局 PATH 查找 ffmpeg，不保留任何机器相关的绝对路径或项目内路径。
 	if p, err := exec.LookPath("ffmpeg"); err == nil {
 		return p
-	}
-	known := `D:\software\videodl_ffmpeg\ffmpeg.exe`
-	if _, err := os.Stat(known); err == nil {
-		return known
 	}
 	return ""
 }
@@ -152,16 +150,19 @@ func TestVirtualPairLoopback(ctx context.Context, pair Pair) ProbeResult {
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- proc.Wait() }()
 	waited := false
+	var stopOnce sync.Once
 	stopProc := func() {
-		if !waited {
-			_ = proc.Process.Kill()
-			select {
-			case <-waitCh:
-			case <-time.After(2 * time.Second):
+		stopOnce.Do(func() {
+			if !waited {
+				_ = proc.Process.Kill()
+				select {
+				case <-waitCh:
+				case <-time.After(2 * time.Second):
+				}
+				waited = true
 			}
-			waited = true
-		}
-		logFile.Close()
+			_ = logFile.Close()
+		})
 	}
 	defer stopProc()
 
