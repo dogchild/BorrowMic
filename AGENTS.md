@@ -43,7 +43,7 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 ## 全局红线（不可回退）
 - 只用 `scrcpy\` 内 `scrcpy.exe`/`adb.exe`；不得引入手机 App/浏览器/扫码页面、全局 adb、全局命令安装、驱动安装、修改系统音频端点列表、第三方虚拟声卡、root/无障碍/常亮锁屏方案；不把锁屏剪贴板描述为可用。
 - 桌面唯一正常退出入口是托盘“退出”；关闭设置窗口不得实现为退出进程；`BorrowMicUI.exe` 无后台运行必须以退出码 1 退出，托盘保持纯 Go、不 import Wails/WebView2；无参数桌面模式不创建控制台窗口。
-- 专用 ADB server 只用 15037 与 `ANDROID_ADB_SERVER_PORT=15037`/`ADB_MDNS_AUTO_CONNECT=0`/`ADB_BURST_MODE=1`，绝不触碰 5037；不引入看门狗或 `targetSerial`；仅手动「断开所有」/切换/会话自然失败清理时调用无参数 `adb disconnect`，正常退出和取消等待不调用；USB 不参与无线健康探测。
+- 专用 ADB server 只用 15037 与 `ANDROID_ADB_SERVER_PORT=15037`/`ADB_MDNS_AUTO_CONNECT=0`/`ADB_BURST_MODE=1`，绝不触碰 5037；不引入看门狗或常驻辅助进程；仅手动「断开所有」/切换/会话自然失败清理时调用无参数 `adb disconnect`，正常退出和取消等待不调用；USB 不参与无线健康探测。
 - scrcpy 与 ADB server 各用独立 `KILL_ON_JOB_CLOSE` Job，不共用；scrcpy 必须挂起创建、纳入 Job 后再恢复主线程，纳管失败继续运行但明确告警。
 - 音频正常只切默认录音（Capture 0/1/2），不改默认播放；唯一例外是 `-Probe`（临时切 Render[0]/Render[1] 并在结束/失败时恢复），`RestoreAudioDefaults` 也恢复旧备份中的 Render 项；`bin\audio-state.json` 原子写入，恢复失败保留备份；`SwitchAudioToVirtual` 已写备份后任一步失败必须自动回滚，回滚失败保留备份并报错。
 - 剪贴板不得复用采音实例：控制通道 socket 与 `scrcpy.exe` 一对一，仅控制通道（`video=false audio=false control=true clipboard_autosync=true`）、独立 jar/reverse/Job，退出清理 reverse 与设备 jar；锁屏/息屏不打印误导性的“电脑 → 手机”成功日志（检测失败或字段缺失时默认保留日志）。

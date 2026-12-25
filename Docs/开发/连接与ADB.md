@@ -9,7 +9,7 @@
 ## 专用 ADB server 与环境
 
 - 专用 ADB server 使用 `ANDROID_ADB_SERVER_PORT=15037`、`ADB_MDNS_AUTO_CONNECT=0`、`ADB_BURST_MODE=1`（`SetEnv` 设置）；只操作 15037，绝不触碰 5037 的其他 server。关闭 mDNS 自动连接，但按需显式执行 `adb mdns services`。
-- 初始化专用 15037 ADB server，校验/更新 `bin\adb-server.json`（原子写入）并纳入独立 Job；不引入看门狗或 `targetSerial`。
+- 初始化专用 15037 ADB server，校验/更新 `bin\adb-server.json`（原子写入）并纳入独立 Job；不引入看门狗或常驻辅助进程。
 - 重连中的 `serverGuard.restart` 只重启专用 15037 server 并重新纳管 PID，不绕过 marker/Job；重启后的 server 同步更新 `bin\adb-server.json`，并纳入同一退出清理 Job。
 - 手动断开/切换/会话自然失败清理调用无参数 `adb disconnect` 的规则见[桌面与设置页](桌面与设置页.md)「会话编排」；正常退出不调用，由 ADB server 关闭自然断开无线连接。
 - `-Status` 只读查询时，原本没有 15037 server 且无活动会话，清理查询临时拉起的 server（避免留下无人纳管的 server）。
