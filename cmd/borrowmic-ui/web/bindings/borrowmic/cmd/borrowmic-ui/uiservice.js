@@ -86,6 +86,14 @@ export function GetState() {
 }
 
 /**
+ * NotifyWindowReady 由前端在首屏数据渲染完成后调用，通知隐藏创建的窗口可以显示；普通启动时为无操作。
+ * @returns {$CancellablePromise<void>}
+ */
+export function NotifyWindowReady() {
+    return $Call.ByID(955332177);
+}
+
+/**
  * SaveFeatures 保存功能开关与启动方式；后台运行时立即热应用麦克风/剪贴板开关。
  * @param {boolean} micEnabled
  * @param {boolean} clipboardSync

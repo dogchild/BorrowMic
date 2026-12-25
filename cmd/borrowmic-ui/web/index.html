@@ -3,25 +3,42 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <title>借麦设置</title>
+  <style>html{background:#1a1532}</style>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <img src="./icon.png" alt="" class="brand-icon">
-        <div>
-          <h1>借麦设置</h1>
+    <header class="titlebar">
+      <div class="titlebar-brand">
+        <img src="./icon.png" alt="" class="titlebar-icon">
+        <div class="titlebar-text">
+          <div class="titlebar-title-row">
+            <h1>借麦设置</h1>
+            <span id="version" class="version"></span>
+          </div>
           <p>BorrowMic · 把手机当作电脑麦克风</p>
         </div>
       </div>
-      <div class="topbar-right">
-        <span id="backend-badge" class="backend-badge offline">后台未运行</span>
-        <span id="version" class="version"></span>
+      <div class="titlebar-actions">
+        <span id="backend-badge" class="backend-badge offline hidden" role="status" aria-live="polite">后台已断开</span>
+        <div class="window-controls" role="group" aria-label="窗口控制">
+          <button id="win-min" class="window-btn" type="button" aria-label="最小化" title="最小化">
+            <svg class="window-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg>
+          </button>
+          <button id="win-max" class="window-btn" type="button" aria-label="最大化" title="最大化">
+            <svg class="window-icon window-icon-max" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx="0.6"/></svg>
+            <svg class="window-icon window-icon-restore" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.25 3.25V2.5c0-.35.28-.63.63-.63h4.62c.35 0 .63.28.63.63v4.62c0 .35-.28.63-.63.63h-.75"/><rect x="2.25" y="4.25" width="5.5" height="5.5" rx="0.6"/></svg>
+          </button>
+          <button id="win-close" class="window-btn window-btn-close" type="button" aria-label="关闭" title="关闭">
+            <svg class="window-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          </button>
+        </div>
       </div>
     </header>
 
+    <div class="app-body">
     <nav class="tabs" role="tablist" aria-label="设置分类">
       <button class="tab active" type="button" role="tab" data-tab="connect" aria-selected="true">连接</button>
       <button class="tab" type="button" role="tab" data-tab="features" aria-selected="false">功能</button>
@@ -35,15 +52,21 @@
 
         <section class="card">
           <div class="card-head">
-            <div>
-              <h2>手机连接</h2>
-              <p class="hint">已保存的无线手机会一直保留（默认显示离线，确认在线后自动更新）；USB 有线设备只在插入时显示。同一时间只使用一台设备，点击“连接”会自动切换并断开其他连接。若在“功能”页将麦克风与剪贴板同步全部关闭，所有设备的“连接”按钮会禁用；顶部“断开所有”仍可用于清理无线连接。</p>
+            <div class="card-head-text">
+              <div class="card-title-row">
+                <h2>手机连接</h2>
+                <button id="connect-help-btn" class="help-btn" type="button" aria-label="查看手机连接说明" aria-expanded="false" aria-controls="connect-help-popover">?</button>
+                <div id="connect-help-popover" class="help-popover hidden" role="note">
+                  <p>已配对的无线手机会一直保留；USB 有线只在插入时显示。同一时间只使用一台设备，点击“连接”会自动切换并断开其他连接。若在“功能”页将所有功能全部关闭，所有设备的“连接”按钮会禁用；“断开所有”按钮仍可用于清理无线连接。</p>
+                </div>
+              </div>
             </div>
             <button id="refresh-btn" class="btn ghost" type="button">刷新</button>
           </div>
 
           <div id="session-bar" class="session-bar" data-state="idle">
             <div class="session-info">
+              <span class="session-dot" aria-hidden="true"></span>
               <span id="session-spinner" class="spinner hidden"></span>
               <div class="session-text">
                 <div id="session-title" class="session-title">当前未使用设备</div>
@@ -60,11 +83,13 @@
           </div>
 
           <div id="pair-panel" class="pair-panel hidden">
-            <ol class="pair-steps">
-              <li>在手机上打开：<b>开发者选项 → 无线调试</b>，并保持在该页面。</li>
-              <li>点 <b>“使用配对码配对设备”</b>，手机会弹出配对地址（IP:端口）和 6 位配对码。</li>
-              <li>把地址和配对码填到下面，点击“开始配对”。</li>
-            </ol>
+            <div class="pair-guide">
+              <ol class="pair-steps">
+                <li>在手机上打开：<b>开发者选项 → 无线调试</b>，并保持在该页面。</li>
+                <li>点 <b>“使用配对码配对设备”</b>，手机会弹出配对地址（IP:端口）和 6 位配对码。</li>
+                <li>把地址和配对码填到下面，点击“开始配对”。</li>
+              </ol>
+            </div>
 
             <form id="pair-form" class="pair-form" autocomplete="off">
               <div class="field grow">
@@ -106,7 +131,7 @@
       <section id="panel-features" class="tab-panel hidden">
         <section class="card">
           <div class="card-head">
-            <div>
+            <div class="card-head-text">
               <h2>功能开关</h2>
               <p class="hint">勾选需要启用的功能，点击下方“保存”后立即生效，无需重启软件。</p>
             </div>
@@ -117,7 +142,7 @@
               <input type="checkbox" id="chk-mic">
               <span class="feature-text">
                 <span class="feature-title">麦克风</span>
-                <span class="feature-desc">启动 BorrowMic.exe 时把手机作为电脑麦克风（scrcpy 采集）</span>
+                <span class="feature-desc">把手机当作电脑麦克风</span>
               </span>
             </label>
             <label class="feature-row" for="chk-clip">
@@ -139,17 +164,17 @@
 
         <section class="card">
           <div class="card-head">
-            <div>
+            <div class="card-head-text">
               <h2>启动方式</h2>
-              <p class="hint">控制启动 BorrowMic.exe 时的窗口行为；随上方“保存”一起保存，下次启动生效。</p>
+              <p class="hint">控制启动时是否显示设置界面，下次启动生效。</p>
             </div>
           </div>
           <div class="feature-list">
             <label class="feature-row" for="chk-tray-only">
               <input type="checkbox" id="chk-tray-only">
               <span class="feature-text">
-                <span class="feature-title">启动时直接挂在托盘里，不显示设置界面</span>
-                <span class="feature-desc">默认关闭：启动时打开设置界面；开启后只显示托盘图标，双击托盘图标可打开设置</span>
+                <span class="feature-title">启动时直接驻留托盘，不显示设置界面</span>
+                <span class="feature-desc">默认关闭：启动时打开设置界面；开启后只在系统托盘显示图标。</span>
               </span>
             </label>
           </div>
@@ -160,16 +185,16 @@
           <span id="feature-status" class="feature-status" role="status"></span>
         </div>
 
-        <p class="footnote">关闭设置窗口只会释放设置进程与 WebView2；借麦后台继续驻留托盘，双击托盘图标可再次打开设置。</p>
+        <p class="footnote">关闭设置窗口会结束设置程序并释放界面资源；后台继续驻留托盘，双击托盘图标可再次打开设置。</p>
       </section>
 
       <!-- 日志页：首次切换到本页才加载并开始轮询 -->
       <section id="panel-logs" class="tab-panel logs-panel hidden">
         <section class="card logs-card">
           <div class="card-head">
-            <div>
+            <div class="card-head-text">
               <h2>后台日志</h2>
-              <p id="logs-subtitle" class="hint">后台从启动起持续在内存中记录日志（最近约 2000 行），打开本标签页时一次补齐并增量刷新。</p>
+              <p id="logs-subtitle" class="hint">本标签页打开时每 1.5 秒增量刷新。</p>
             </div>
             <div class="logs-tools">
               <label class="auto-scroll"><input type="checkbox" id="logs-autoscroll" checked>自动滚动</label>
@@ -181,6 +206,37 @@
         </section>
       </section>
     </main>
+    </div>
+  </div>
+
+  <div id="delete-backdrop" class="modal-backdrop hidden">
+    <div id="delete-dialog" class="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-desc">
+      <div class="confirm-head">
+        <div class="confirm-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7h16"/>
+            <path d="M9 7V4.8h6V7"/>
+            <path d="M6.5 7l.8 12.2h9.4L17.5 7"/>
+            <path d="M10 11v5M14 11v5"/>
+          </svg>
+        </div>
+        <div class="confirm-heading">
+          <h2 id="delete-dialog-title">删除已保存的手机？</h2>
+          <p id="delete-dialog-desc" class="confirm-desc">删除后需要重新配对才能自动连接；手机上的配对记录不受影响。</p>
+        </div>
+      </div>
+      <div class="confirm-device">
+        <div class="confirm-device-line">
+          <span id="delete-device-model" class="confirm-device-model"></span>
+          <span id="delete-device-serial" class="confirm-device-serial"></span>
+        </div>
+        <div id="delete-device-address" class="confirm-device-address"></div>
+      </div>
+      <div class="confirm-actions">
+        <button id="delete-cancel" class="btn ghost" type="button">取消</button>
+        <button id="delete-confirm" class="btn danger-solid" type="button">删除设备</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>

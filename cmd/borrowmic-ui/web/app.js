@@ -1,4 +1,4 @@
-import { Events } from "/wails/runtime.js";
+import { Events, Window as WailsWindow } from "/wails/runtime.js";
 import { UIService } from "./bindings/borrowmic/cmd/borrowmic-ui/index.js";
 
 const $ = (id) => document.getElementById(id);
@@ -13,6 +13,8 @@ const els = {
     logs: $("panel-logs"),
   },
   adbWarning: $("adb-warning"),
+  connectHelpBtn: $("connect-help-btn"),
+  connectHelpPopover: $("connect-help-popover"),
   refreshBtn: $("refresh-btn"),
   sessionBar: $("session-bar"),
   sessionSpinner: $("session-spinner"),
@@ -44,12 +46,23 @@ const els = {
   chkTrayOnly: $("chk-tray-only"),
   featureSave: $("feature-save"),
   featureStatus: $("feature-status"),
-  logsSubtitle: $("logs-subtitle"),
   logsAutoScroll: $("logs-autoscroll"),
   logsClear: $("logs-clear"),
   logsStatus: $("logs-status"),
   logsView: $("logs-view"),
   toast: $("toast"),
+  app: document.querySelector(".app"),
+  titlebar: document.querySelector(".titlebar"),
+  winMin: $("win-min"),
+  winMax: $("win-max"),
+  winClose: $("win-close"),
+  deleteBackdrop: $("delete-backdrop"),
+  deleteDialog: $("delete-dialog"),
+  deleteModel: $("delete-device-model"),
+  deleteSerial: $("delete-device-serial"),
+  deleteAddress: $("delete-device-address"),
+  deleteCancel: $("delete-cancel"),
+  deleteConfirm: $("delete-confirm"),
 };
 
 const ACTIVE_STATES = ["pairing", "discovering", "connecting"];
@@ -71,6 +84,11 @@ let featureBaseline = { mic: true, clip: true, tray: false };
 let connectRequestBusy = false;
 let disconnectBusy = false;
 let toastTimer = 0;
+let deleteDialogDevice = null;
+let deleteDialogBusy = false;
+let deleteDialogPrevFocus = null;
+let deleteBackdropArmed = false;
+let connectHelpOpen = false;
 
 // 多 Tab：日志 Tab 懒加载显示，但后台从启动起持续写入内存缓冲；首次打开会全量补齐。
 let activeTab = "connect";
@@ -85,13 +103,100 @@ let stateRefreshing = false;
 let stateRefreshed = false;
 let stateRefreshQueued = false;
 let stateRefreshQueuedSilent = true;
+let stateRefreshPromise = null;
 let lastDevicesKey = "";
 let lastRenderKey = "";
+let windowReadySent = false;
+
+// 最大化启动时窗口以隐藏方式创建；等首屏数据 render 完成并留出一帧绘制时间后再通知后端显示，
+// 避免窗口先以空背景出现、随后才填充内容。隐藏窗口里 rAF 可能被暂停，用定时器兜底。
+function notifyWindowReady() {
+  if (windowReadySent) return;
+  windowReadySent = true;
+  const paintReady = new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(finish, 60);
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(finish));
+    }
+  });
+  const fontsReady =
+    document.fonts && document.fonts.ready
+      ? Promise.race([
+          document.fonts.ready.catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 120)),
+        ])
+      : Promise.resolve();
+  Promise.all([fontsReady, paintReady])
+    .then(() => UIService.NotifyWindowReady())
+    .catch(() => {});
+}
 
 function errText(e) {
   if (!e) return "未知错误";
   if (typeof e === "string") return e;
   return e.message || String(e);
+}
+
+// 无边框窗口的自定义顶栏：窗口按钮通过 Wails runtime 控制，图标随窗口最大化状态同步。
+function syncWindowMaximiseUi(maximised) {
+  const isMaximised = !!maximised;
+  document.documentElement.classList.toggle("window-maximised", isMaximised);
+  if (els.winMax) {
+    const label = isMaximised ? "还原" : "最大化";
+    els.winMax.setAttribute("aria-label", label);
+    els.winMax.title = label;
+  }
+}
+
+function refreshWindowMaximiseUi() {
+  return WailsWindow.IsMaximised().then(syncWindowMaximiseUi).catch(() => {});
+}
+
+function toggleWindowMaximise() {
+  return WailsWindow.ToggleMaximise().then(refreshWindowMaximiseUi).catch(() => {});
+}
+
+function initWindowControls() {
+  if (els.winMin) {
+    els.winMin.addEventListener("click", () => {
+      WailsWindow.Minimise().catch(() => {});
+    });
+  }
+  if (els.winMax) {
+    els.winMax.addEventListener("click", () => {
+      toggleWindowMaximise();
+    });
+  }
+  if (els.winClose) {
+    els.winClose.addEventListener("click", () => {
+      // 走 Wails 正常关闭流程，WindowClosing 钩子仍会先抓取窗口状态。
+      WailsWindow.Close().catch(() => {});
+    });
+  }
+  if (els.titlebar) {
+    els.titlebar.addEventListener("dblclick", (ev) => {
+      if (ev.target instanceof Element && ev.target.closest(".window-controls")) return;
+      toggleWindowMaximise();
+    });
+  }
+  refreshWindowMaximiseUi();
+  Events.On("common:WindowMaximise", () => syncWindowMaximiseUi(true));
+  Events.On("common:WindowUnMaximise", () => syncWindowMaximiseUi(false));
+  Events.On("common:WindowRestore", () => syncWindowMaximiseUi(false));
+  Events.On("common:WindowUnMinimise", () => {
+    refreshWindowMaximiseUi();
+  });
+  window.addEventListener("focus", () => {
+    refreshWindowMaximiseUi();
+  });
 }
 
 function toast(text, isError = false) {
@@ -139,40 +244,53 @@ function appliedFeaturesOff(st) {
 
 function setBackendBadge(alive) {
   logsBackendAlive = !!alive;
-  els.backendBadge.textContent = alive ? "后台运行中" : "后台未运行";
-  els.backendBadge.classList.toggle("online", !!alive);
+  els.backendBadge.textContent = "后台已断开";
   els.backendBadge.classList.toggle("offline", !alive);
+  els.backendBadge.classList.toggle("hidden", !!alive);
+}
+
+function setConnectHelpOpen(open, restoreFocus = false) {
+  if (!els.connectHelpBtn || !els.connectHelpPopover) return;
+  connectHelpOpen = !!open;
+  els.connectHelpPopover.classList.toggle("hidden", !connectHelpOpen);
+  els.connectHelpBtn.setAttribute("aria-expanded", connectHelpOpen ? "true" : "false");
+  els.connectHelpBtn.classList.toggle("active", connectHelpOpen);
+  if (!connectHelpOpen && restoreFocus) els.connectHelpBtn.focus();
 }
 
 async function refreshState(silent = false) {
   if (stateRefreshing) {
     stateRefreshQueued = true;
     if (!silent) stateRefreshQueuedSilent = false;
-    return;
+    return stateRefreshPromise || Promise.resolve();
   }
   stateRefreshing = true;
-  try {
-    const st = await UIService.GetState();
-    state = st;
-    stateRefreshed = true;
-    pairStatus = normalizePair(st.pair);
-    if (isActive(pairStatus.state) || pairStatus.state === "need_connect") {
-      pairPanelOpen = true;
-      connectMode = pairStatus.state === "need_connect" || connectMode;
+  stateRefreshPromise = (async () => {
+    try {
+      const st = await UIService.GetState();
+      state = st;
+      stateRefreshed = true;
+      pairStatus = normalizePair(st.pair);
+      if (isActive(pairStatus.state) || pairStatus.state === "need_connect") {
+        pairPanelOpen = true;
+        connectMode = pairStatus.state === "need_connect" || connectMode;
+      }
+      setBackendBadge(!!st.backendAlive);
+      render();
+    } catch (e) {
+      if (!silent) toast("读取设置失败：" + errText(e), true);
+    } finally {
+      stateRefreshing = false;
     }
-    setBackendBadge(!!st.backendAlive);
-    render();
-  } catch (e) {
-    if (!silent) toast("读取设置失败：" + errText(e), true);
-  } finally {
-    stateRefreshing = false;
+    // 刷新期间排队的请求必须等它真正完成后才让 await 的调用方继续（例如删除后恢复焦点要等列表重建完）。
     if (stateRefreshQueued) {
       const nextSilent = stateRefreshQueuedSilent;
       stateRefreshQueued = false;
       stateRefreshQueuedSilent = true;
-      refreshState(nextSilent);
+      await refreshState(nextSilent);
     }
-  }
+  })();
+  return stateRefreshPromise;
 }
 
 function renderKey() {
@@ -207,6 +325,7 @@ function render() {
   renderSession();
   renderDevices();
   renderPair();
+  notifyWindowReady();
 }
 
 function featureValuesOfState(st) {
@@ -259,7 +378,7 @@ function renderFeatureControls() {
     text = "有未保存的更改";
     tone = "dirty";
   } else if (!state || !state.backendAlive) {
-    text = "已保存；后台当前未运行，下次启动 BorrowMic.exe 时按此配置生效。";
+    text = "已保存；后台已断开，下次启动 BorrowMic.exe 时按此配置生效。";
     tone = "muted";
   } else {
     const saved = featureValuesOfState(state);
@@ -290,8 +409,8 @@ function renderSession() {
   let uiState = s.state;
 
   if (!state.backendAlive) {
-    title = "后台未运行";
-    detail = "请先启动 BorrowMic.exe，再在此选择设备";
+    title = "后台已断开";
+    detail = "后台进程已退出，请重新运行 BorrowMic.exe 后再选择设备";
     uiState = "offline";
   } else if (s.state === "running") {
     title = "使用中：" + name + (connLabel ? "（" + connLabel + "）" : "");
@@ -325,6 +444,7 @@ function renderSession() {
 
 function switchTab(tab) {
   if (!els.panels[tab]) return;
+  if (tab !== "connect") setConnectHelpOpen(false);
   activeTab = tab;
   for (const btn of els.tabs) {
     const on = btn.dataset.tab === tab;
@@ -390,7 +510,6 @@ function startLogs() {
     els.logsView.replaceChildren();
     logsLastSeq = 0;
     logsInstance = "";
-    els.logsSubtitle.textContent = "正在加载后台日志…";
   }
   if (!logsTimer) {
     pollLogs();
@@ -444,7 +563,6 @@ async function pollLogs() {
         logsInstance = res.instance;
         logsLastSeq = 0;
         els.logsView.replaceChildren();
-        els.logsSubtitle.textContent = "后台已重启，正在重新加载日志…";
         logsPolling = false;
         setTimeout(pollLogs, 0);
         return;
@@ -456,12 +574,10 @@ async function pollLogs() {
       if (typeof res.last === "number" && res.last > logsLastSeq) {
         logsLastSeq = res.last;
       }
-      els.logsSubtitle.textContent = "后台持续在内存中记录日志（最近约 2000 行）；本标签页打开时每 1.5 秒增量刷新。";
     } else {
-      const msg = (res && res.message) || "借麦后台未运行。请先启动 BorrowMic.exe，再打开本窗口查看日志。";
+      const msg = (res && res.message) || "后台已断开，请重新运行 BorrowMic.exe 后再查看日志。";
       els.logsStatus.textContent = msg;
       els.logsStatus.classList.remove("hidden");
-      els.logsSubtitle.textContent = "后台未运行，暂无可读取的日志。";
     }
   } catch (e) {
     setBackendBadge(false);
@@ -609,7 +725,7 @@ function deviceRow(d) {
   } else if (connectBusy) {
     connectBtn.title = "正在连接其他设备，请稍候";
   } else if (!state.backendAlive) {
-    connectBtn.title = "借麦后台未运行";
+    connectBtn.title = "借麦后台已断开";
   } else if (featuresOff) {
     connectBtn.title = "所有功能均已关闭，请先在「功能」页开启至少一项功能并保存";
   } else {
@@ -632,7 +748,7 @@ function deviceRow(d) {
     delBtn.className = "btn danger small";
     delBtn.textContent = "删除";
     delBtn.disabled = !!d.active || disconnectBusy;
-    if (d.active) delBtn.title = "请先点击页面顶部“断开所有”后再删除";
+    if (d.active) delBtn.title = "请先点击“断开所有”按钮后再删除";
     delBtn.addEventListener("click", () => deleteDevice(d));
     actions.appendChild(delBtn);
   }
@@ -644,7 +760,7 @@ function deviceRow(d) {
 async function connectSavedDevice(d) {
   if (connectRequestBusy || !state) return;
   if (!state.backendAlive) {
-    toast("借麦后台未运行，请先启动 BorrowMic.exe", true);
+    toast("后台已断开，请重新运行 BorrowMic.exe", true);
     return;
   }
   if (appliedFeaturesOff(state)) {
@@ -727,19 +843,124 @@ async function setDefaultDevice(d) {
   }
 }
 
-async function deleteDevice(d) {
-  const label = d.name || d.model || d.address;
-  const ok = window.confirm(
-    "确定删除已保存的无线手机“" + label + "”吗？\n\n删除后需要重新配对才能自动连接；手机上的配对记录不受影响。"
-  );
-  if (!ok) return;
+function describeDeleteDevice(d) {
+  const rawAddress = (d.address || "").trim();
+  const id = (d.id || "").trim();
+  const address = rawAddress || (id.includes(":") ? id : "");
+  const serial = id && id !== address ? id : "";
+  const name = (d.name || "").trim();
+  const model = (d.model || "").trim() || (name && name !== address && name !== serial ? name : "");
+  return {
+    model: model || "型号未记录",
+    serial: serial ? "序列号 " + serial : "序列号未记录",
+    address: address || "暂无连接地址",
+    hasModel: !!model,
+    hasSerial: !!serial,
+  };
+}
+
+function restoreDeleteDialogFocus(prev) {
+  if (prev && prev.isConnected) {
+    prev.focus();
+    return;
+  }
+  if (els.refreshBtn) els.refreshBtn.focus();
+}
+
+function closeDeleteDialog(restoreFocus = true) {
+  els.deleteBackdrop.classList.add("hidden");
+  if (els.app) els.app.inert = false;
+  document.removeEventListener("keydown", onDeleteDialogKeydown, true);
+  const prev = deleteDialogPrevFocus;
+  deleteDialogPrevFocus = null;
+  deleteDialogDevice = null;
+  deleteDialogBusy = false;
+  deleteBackdropArmed = false;
+  els.deleteConfirm.disabled = false;
+  els.deleteCancel.disabled = false;
+  els.deleteConfirm.textContent = "删除设备";
+  if (restoreFocus) restoreDeleteDialogFocus(prev);
+  return prev;
+}
+
+function onDeleteDialogKeydown(ev) {
+  if (!deleteDialogDevice) return;
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!deleteDialogBusy) closeDeleteDialog(true);
+    return;
+  }
+  if (ev.key !== "Tab") return;
+  const focusables = [els.deleteCancel, els.deleteConfirm].filter((b) => !b.disabled);
+  if (focusables.length === 0) {
+    ev.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  if (ev.shiftKey) {
+    if (active === first || !els.deleteDialog.contains(active)) {
+      ev.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !els.deleteDialog.contains(active)) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
+function openDeleteDialog(d) {
+  if (!els.deleteBackdrop || deleteDialogDevice) return;
+  setConnectHelpOpen(false);
+  const info = describeDeleteDevice(d);
+  deleteDialogDevice = d;
+  deleteDialogBusy = false;
+  deleteBackdropArmed = false;
+  deleteDialogPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  els.deleteModel.textContent = info.model;
+  els.deleteSerial.textContent = info.serial;
+  els.deleteAddress.textContent = info.address;
+  els.deleteModel.classList.toggle("missing", !info.hasModel);
+  els.deleteSerial.classList.toggle("missing", !info.hasSerial);
+  els.deleteConfirm.disabled = false;
+  els.deleteCancel.disabled = false;
+  els.deleteConfirm.textContent = "删除设备";
+  els.deleteBackdrop.classList.remove("hidden");
+  if (els.app) els.app.inert = true;
+  document.addEventListener("keydown", onDeleteDialogKeydown, true);
+  els.deleteCancel.focus();
+}
+
+async function onConfirmDelete() {
+  if (deleteDialogBusy || !deleteDialogDevice) return;
+  const d = deleteDialogDevice;
+  const label = d.name || d.model || d.address || "手机";
+  deleteDialogBusy = true;
+  els.deleteConfirm.disabled = true;
+  els.deleteCancel.disabled = true;
+  els.deleteConfirm.textContent = "正在删除…";
   try {
     await UIService.DeleteDevice(d.id);
-    toast("已删除：" + label);
-    await refreshState();
   } catch (e) {
+    if (!deleteDialogDevice) return;
+    deleteDialogBusy = false;
+    els.deleteConfirm.disabled = false;
+    els.deleteCancel.disabled = false;
+    els.deleteConfirm.textContent = "删除设备";
+    els.deleteCancel.focus();
     toast("删除失败：" + errText(e), true);
+    return;
   }
+  const prev = closeDeleteDialog(false);
+  toast("已删除：" + label);
+  await refreshState();
+  restoreDeleteDialogFocus(prev);
+}
+
+function deleteDevice(d) {
+  openDeleteDialog(d);
 }
 
 function renderPair() {
@@ -935,10 +1156,39 @@ els.refreshBtn.addEventListener("click", async () => {
   await refreshState();
   toast("已刷新");
 });
+els.connectHelpBtn.addEventListener("click", () => {
+  setConnectHelpOpen(!connectHelpOpen);
+});
+document.addEventListener("click", (ev) => {
+  if (!connectHelpOpen) return;
+  if (els.connectHelpBtn.contains(ev.target) || els.connectHelpPopover.contains(ev.target)) return;
+  setConnectHelpOpen(false);
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && connectHelpOpen) {
+    ev.preventDefault();
+    setConnectHelpOpen(false, true);
+  }
+});
 els.disconnectAll.addEventListener("click", onDisconnectAll);
+els.deleteCancel.addEventListener("click", () => {
+  if (!deleteDialogBusy) closeDeleteDialog(true);
+});
+els.deleteConfirm.addEventListener("click", onConfirmDelete);
+els.deleteBackdrop.addEventListener("mousedown", (ev) => {
+  deleteBackdropArmed = ev.button === 0 && ev.target === els.deleteBackdrop;
+});
+els.deleteBackdrop.addEventListener("mouseup", (ev) => {
+  if (ev.target !== els.deleteBackdrop) deleteBackdropArmed = false;
+});
+els.deleteBackdrop.addEventListener("click", (ev) => {
+  const shouldCancel = deleteBackdropArmed && ev.target === els.deleteBackdrop && !deleteDialogBusy;
+  deleteBackdropArmed = false;
+  if (shouldCancel) closeDeleteDialog(true);
+});
 els.logsClear.addEventListener("click", () => {
   els.logsView.replaceChildren();
-  els.logsSubtitle.textContent = "已清空当前显示；新日志会继续追加。";
+  toast("已清空当前显示");
 });
 
 async function loadInitialState() {
@@ -958,7 +1208,12 @@ async function loadInitialState() {
   } catch (e) {
     // 首屏快速读取失败时交由后面的完整刷新处理并提示。
   }
-  await refreshState();
+  try {
+    await refreshState();
+  } finally {
+    // 本地读取与完整刷新都失败时仍需允许窗口按静态框架显示，不能一直等后端兜底超时。
+    if (!windowReadySent) notifyWindowReady();
+  }
 }
 
 window.addEventListener("focus", () => {
@@ -986,5 +1241,6 @@ window.addEventListener("pagehide", () => {
   stopConnectPoll();
   stopLogs();
 });
+initWindowControls();
 switchTab("connect");
 loadInitialState();

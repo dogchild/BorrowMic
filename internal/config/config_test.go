@@ -234,3 +234,50 @@ func TestTopLevelArrayIsCorrupt(t *testing.T) {
 	}
 	_ = json.Valid([]byte(`{}`))
 }
+
+func TestWindowPlacementRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	want := &WindowPlacement{X: -1200, Y: 80, Width: 1100, Height: 760, Maximised: true}
+	if err := Save(path, &Config{WindowPlacement: want}); err != nil {
+		t.Fatal(err)
+	}
+	got := Load(path, nil)
+	if got.WindowPlacement == nil || *got.WindowPlacement != *want {
+		t.Fatalf("window placement roundtrip mismatch: %+v != %+v", got.WindowPlacement, want)
+	}
+}
+
+func TestWindowPlacementPreservedByUpdate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	want := &WindowPlacement{X: 120, Y: 90, Width: 1024, Height: 700}
+	if err := Save(path, &Config{WindowPlacement: want}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Update(path, func(c *Config) error {
+		c.MicEnabled = false
+		c.PairedDevices = append(c.PairedDevices, PairedDevice{ID: "S1", Name: "Phone"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := Load(path, nil)
+	if got.WindowPlacement == nil || *got.WindowPlacement != *want {
+		t.Fatalf("Update lost window placement: %+v", got.WindowPlacement)
+	}
+	if got.MicEnabled || len(got.PairedDevices) != 1 {
+		t.Fatalf("Update did not apply other fields: %+v", got)
+	}
+}
+
+func TestWindowPlacementMissingIsNil(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"MicEnabled":false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(path, nil); got.WindowPlacement != nil {
+		t.Fatalf("missing WindowPlacement should be nil: %+v", got.WindowPlacement)
+	}
+}

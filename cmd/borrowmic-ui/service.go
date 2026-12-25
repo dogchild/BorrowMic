@@ -5,6 +5,15 @@ import "borrowmic/internal/settings"
 // UIService 只暴露前端需要调用的方法（Wails 会绑定它的所有导出方法）。
 type UIService struct {
 	svc *settings.Service
+	// onWindowReady 在隐藏创建的最大化窗口等待前端首屏渲染完成时由 main 注入；普通启动为 nil。
+	onWindowReady func()
+}
+
+// NotifyWindowReady 由前端在首屏数据渲染完成后调用，通知隐藏创建的窗口可以显示；普通启动时为无操作。
+func (u *UIService) NotifyWindowReady() {
+	if u.onWindowReady != nil {
+		u.onWindowReady()
+	}
 }
 
 func (u *UIService) GetSavedState() (*settings.State, error) {
