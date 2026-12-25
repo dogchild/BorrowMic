@@ -618,6 +618,10 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 				serverGuard.verify(m.paths, m.con)
 			}
 		},
+		micOrClipboardActive: func() bool {
+			mic, clip, _ := m.features()
+			return mic || clip
+		},
 	}
 	rt := newFeatureRuntime(ctx, []featureSpec{
 		{ID: featureMic, Validate: validateMicFeature(m.paths), NewWorker: func() featureWorker { return newMicWorker(env) }},

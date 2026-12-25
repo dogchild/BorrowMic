@@ -53,6 +53,8 @@ type featureEnv struct {
 	con          *console.Console
 	loadConfig   func() *config.Config
 	verifyServer func()
+	// micOrClipboardActive 返回当前是否启用了麦克风或剪贴板同步（两者由 scrcpy/clipbridge 负责断线检测）。
+	micOrClipboardActive func() bool
 }
 
 type featureSpec struct {

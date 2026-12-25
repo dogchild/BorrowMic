@@ -12,8 +12,8 @@ import (
 )
 
 // featureFile 是文件互传功能在设备会话中的控制器：真正的 adb push/pull 子进程只在实际发起传输时按需创建。
-// 仅开启文件互传时没有 scrcpy 连接可感知断线，因此 worker 用低频 adb devices 心跳确认手机仍在线，
-// 丢失后返回 outcomeDeviceLost，让会话回到统一的等待重连流程。
+// 麦克风或剪贴板任一开启时由 scrcpy/clipbridge 的连接感知断线，worker 只阻塞等待取消；两者都关闭（仅文件互传）时
+// 没有可感知断线的连接，才用低频 adb devices 心跳确认手机仍在线，丢失后返回 outcomeDeviceLost 走统一重连。
 const featureFile featureID = "file"
 
 const (
@@ -47,13 +47,16 @@ func (w *fileTransferWorker) Run(ctx context.Context, target deviceTarget) featu
 			return featureOutcome{Kind: outcomeStopped}
 		case <-ticker.C:
 		}
-		if w.env != nil && w.env.verifyServer != nil {
+		// 每轮检查最新开关状态：麦克风/剪贴板开启时不重复执行 adb 心跳，
+		// 热关闭它们后自动接管，热开启后立即停掉子进程调用。
+		if w.env == nil || w.env.micOrClipboardActive == nil || w.env.micOrClipboardActive() {
+			misses = 0
+			continue
+		}
+		if w.env.verifyServer != nil {
 			w.env.verifyServer()
 		}
-		var devices []adb.Device
-		if w.env != nil {
-			devices = adb.GetDevicesContext(ctx, w.env.paths.Adb)
-		}
+		devices := adb.GetDevicesContext(ctx, w.env.paths.Adb)
 		if ctx.Err() != nil {
 			return featureOutcome{Kind: outcomeStopped}
 		}

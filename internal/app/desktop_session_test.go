@@ -562,6 +562,63 @@ func TestDesktopSessionFileTransferOnlyAutoConnectAndDetectDisconnectMock(t *tes
 	}
 }
 
+func TestDesktopSessionFileHeartbeatOnlyWhenMicAndClipboardOffMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.MicEnabled = true
+	cfg.ClipboardSync = false
+	cfg.FileTransfer = true
+	cfg.LastWirelessAddress = "192.168.50.2:40001"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-A", Name: "手机A", Model: "MockPhone 2206123SC", Address: "192.168.50.2:40001",
+	}}
+	m.write(t, "devices.txt", "192.168.50.2:40001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40001=SN-A\n")
+	m.write(t, "scrcpy-modes.txt", "sleep\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	waitDesktopState(t, rt.mgr, 5*time.Second, "麦克风与文件互传同时开启时自动连接", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	waitMockScrcpyRunning(t, m, 1)
+
+	devicesCalls := func() int {
+		n := 0
+		for _, line := range strings.Split(m.read("adb-calls.log"), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "devices") {
+				n++
+			}
+		}
+		return n
+	}
+	before := devicesCalls()
+	time.Sleep(2600 * time.Millisecond)
+	if got := devicesCalls(); got != before {
+		t.Fatalf("麦克风开启时不应运行文件互传 adb 心跳：devices 调用从 %d 增至 %d\n%s", before, got, m.read("adb-calls.log"))
+	}
+
+	// 关闭麦克风、只留文件互传后，心跳应接管断线检测。
+	if err := rt.mgr.UpdateFeatures(uibridge.FeatureRequest{MicEnabled: false, ClipboardSync: false, FileTransfer: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitDesktopState(t, rt.mgr, 3*time.Second, "关闭麦克风后文件互传会话保持运行中", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	m.write(t, "connect-fail.txt", "1\n")
+	m.write(t, "devices.txt", "")
+	waitDesktopState(t, rt.mgr, 12*time.Second, "仅文件互传心跳检测设备断开后进入重连", func(st uibridge.SessionState) bool {
+		return st.State == "reconnecting"
+	})
+
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Fatal("退出后应释放 session.lock")
+	}
+}
+
 func TestDesktopSessionDisconnectAllWhenAllFeaturesOffMock(t *testing.T) {
 	m := setupMockRoot(t)
 	cfg := config.Default()
