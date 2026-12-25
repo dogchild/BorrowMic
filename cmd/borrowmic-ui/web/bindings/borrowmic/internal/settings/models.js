@@ -11,6 +11,100 @@ import { Create as $Create } from "/wails/runtime.js";
 import * as uibridge$0 from "../uibridge/models.js";
 
 /**
+ * LocalDirEntry 是推送列表展开本地目录时的一项。
+ */
+export class LocalDirEntry {
+    /**
+     * Creates a new LocalDirEntry instance.
+     * @param {Partial<LocalDirEntry>} [$$source = {}] - The source object to create the LocalDirEntry.
+     */
+    constructor($$source = {}) {
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("isDir" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["isDir"] = false;
+        }
+        if (!("size" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["size"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LocalDirEntry instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {LocalDirEntry}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new LocalDirEntry(/** @type {Partial<LocalDirEntry>} */($$parsedSource));
+    }
+}
+
+/**
+ * LocalDirListing 是本地目录单层列表，供推送列表按需展开。
+ */
+export class LocalDirListing {
+    /**
+     * Creates a new LocalDirListing instance.
+     * @param {Partial<LocalDirListing>} [$$source = {}] - The source object to create the LocalDirListing.
+     */
+    constructor($$source = {}) {
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("entries" in $$source)) {
+            /**
+             * @member
+             * @type {LocalDirEntry[]}
+             */
+            this["entries"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LocalDirListing instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {LocalDirListing}
+     */
+    static createFrom($$source = {}) {
+        const $$createField1_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("entries" in $$parsedSource) {
+            $$parsedSource["entries"] = $$createField1_0($$parsedSource["entries"]);
+        }
+        return new LocalDirListing(/** @type {Partial<LocalDirListing>} */($$parsedSource));
+    }
+}
+
+/**
  * LogEntry 是设置页日志标签页展示的一行后台日志。
  */
 export class LogEntry {
@@ -117,7 +211,7 @@ export class LogsResult {
      * @returns {LogsResult}
      */
     static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType1;
+        const $$createField0_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("entries" in $$parsedSource) {
             $$parsedSource["entries"] = $$createField0_0($$parsedSource["entries"]);
@@ -164,12 +258,106 @@ export class PairStatus {
      * @returns {PairStatus}
      */
     static createFrom($$source = {}) {
-        const $$createField2_0 = $$createType2;
+        const $$createField2_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("logs" in $$parsedSource) {
             $$parsedSource["logs"] = $$createField2_0($$parsedSource["logs"]);
         }
         return new PairStatus(/** @type {Partial<PairStatus>} */($$parsedSource));
+    }
+}
+
+/**
+ * PhoneDirEntry 是手机目录浏览器中的一项。
+ */
+export class PhoneDirEntry {
+    /**
+     * Creates a new PhoneDirEntry instance.
+     * @param {Partial<PhoneDirEntry>} [$$source = {}] - The source object to create the PhoneDirEntry.
+     */
+    constructor($$source = {}) {
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("isDir" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["isDir"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PhoneDirEntry instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {PhoneDirEntry}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PhoneDirEntry(/** @type {Partial<PhoneDirEntry>} */($$parsedSource));
+    }
+}
+
+/**
+ * PhoneDirListing 是手机目录浏览结果；Parent 为空表示已在 /sdcard 根目录。
+ */
+export class PhoneDirListing {
+    /**
+     * Creates a new PhoneDirListing instance.
+     * @param {Partial<PhoneDirListing>} [$$source = {}] - The source object to create the PhoneDirListing.
+     */
+    constructor($$source = {}) {
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("parent" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["parent"] = "";
+        }
+        if (!("entries" in $$source)) {
+            /**
+             * @member
+             * @type {PhoneDirEntry[]}
+             */
+            this["entries"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PhoneDirListing instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {PhoneDirListing}
+     */
+    static createFrom($$source = {}) {
+        const $$createField2_0 = $$createType6;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("entries" in $$parsedSource) {
+            $$parsedSource["entries"] = $$createField2_0($$parsedSource["entries"]);
+        }
+        return new PhoneDirListing(/** @type {Partial<PhoneDirListing>} */($$parsedSource));
     }
 }
 
@@ -317,6 +505,13 @@ export class State {
              */
             this["clipboardSync"] = false;
         }
+        if (!("fileTransfer" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["fileTransfer"] = false;
+        }
         if (!("startInTray" in $$source)) {
             /**
              * @member
@@ -337,6 +532,27 @@ export class State {
              * @type {boolean}
              */
             this["appliedClipboardSync"] = false;
+        }
+        if (!("appliedFileTransfer" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["appliedFileTransfer"] = false;
+        }
+        if (!("pushRemoteDir" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["pushRemoteDir"] = "";
+        }
+        if (!("pullLocalDir" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["pullLocalDir"] = "";
         }
         if (!("lanHint" in $$source)) {
             /**
@@ -404,28 +620,32 @@ export class State {
      * @returns {State}
      */
     static createFrom($$source = {}) {
-        const $$createField11_0 = $$createType3;
-        const $$createField12_0 = $$createType5;
-        const $$createField13_0 = $$createType6;
+        const $$createField15_0 = $$createType7;
+        const $$createField16_0 = $$createType9;
+        const $$createField17_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("session" in $$parsedSource) {
-            $$parsedSource["session"] = $$createField11_0($$parsedSource["session"]);
+            $$parsedSource["session"] = $$createField15_0($$parsedSource["session"]);
         }
         if ("devices" in $$parsedSource) {
-            $$parsedSource["devices"] = $$createField12_0($$parsedSource["devices"]);
+            $$parsedSource["devices"] = $$createField16_0($$parsedSource["devices"]);
         }
         if ("pair" in $$parsedSource) {
-            $$parsedSource["pair"] = $$createField13_0($$parsedSource["pair"]);
+            $$parsedSource["pair"] = $$createField17_0($$parsedSource["pair"]);
         }
         return new State(/** @type {Partial<State>} */($$parsedSource));
     }
 }
 
 // Private type creation functions
-const $$createType0 = LogEntry.createFrom;
+const $$createType0 = LocalDirEntry.createFrom;
 const $$createType1 = $Create.Array($$createType0);
-const $$createType2 = $Create.Array($Create.Any);
-const $$createType3 = uibridge$0.SessionState.createFrom;
-const $$createType4 = SavedDevice.createFrom;
-const $$createType5 = $Create.Array($$createType4);
-const $$createType6 = PairStatus.createFrom;
+const $$createType2 = LogEntry.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = $Create.Array($Create.Any);
+const $$createType5 = PhoneDirEntry.createFrom;
+const $$createType6 = $Create.Array($$createType5);
+const $$createType7 = uibridge$0.SessionState.createFrom;
+const $$createType8 = SavedDevice.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = PairStatus.createFrom;

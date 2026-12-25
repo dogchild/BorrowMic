@@ -17,7 +17,7 @@ import (
 	"borrowmic/internal/session"
 )
 
-const Version = "2.1.0"
+const Version = "2.2.0"
 
 // saveRuntimeFunc 持久化运行时连接信息：Last* 字段与无线设备存档（USB 不入档）。
 type saveRuntimeFunc func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error
@@ -157,8 +157,13 @@ func runWithConsole(opts *cli.Options, root string, con *console.Console) (exitC
 			con.Color("设置中已关闭麦克风功能：本次仅运行剪贴板同步。", console.AttrDarkGray)
 			return runClipboardBranch()
 		}
+		if cfg.FileTransfer {
+			con.Title("借麦")
+			con.Plain("设置中已开启文件互传：请使用桌面模式（无参数启动或从托盘打开“借麦设置”）进行文件互传。")
+			return 0
+		}
 		con.Title("借麦")
-		con.Plain("所有功能均已在设置中关闭（麦克风、剪贴板同步）。")
+		con.Plain("所有功能均已在设置中关闭。")
 		con.Plain("请从系统托盘打开“借麦设置”，至少开启一项功能后再启动 BorrowMic.exe。")
 		return 0
 	}

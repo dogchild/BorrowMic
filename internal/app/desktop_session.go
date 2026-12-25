@@ -15,6 +15,7 @@ import (
 	"borrowmic/internal/cli"
 	"borrowmic/internal/config"
 	"borrowmic/internal/console"
+	"borrowmic/internal/filetransfer"
 	"borrowmic/internal/session"
 	"borrowmic/internal/uibridge"
 )
@@ -32,6 +33,7 @@ type sessionCommand struct {
 	req   uibridge.ConnectRequest
 	mic   bool
 	clip  bool
+	file  bool
 	reply chan error
 }
 
@@ -75,11 +77,13 @@ type desktopSessionManager struct {
 	mu          sync.RWMutex
 	micEnabled  bool
 	clipEnabled bool
+	fileEnabled bool
 	snapshot    uibridge.SessionState
 	fatalErr    error
 	started     bool
 	runCtx      context.Context
 	rt          *featureRuntime
+	transfer    *filetransfer.Manager
 
 	cmdCh         chan sessionCommand
 	eventCh       chan sessionEvent
@@ -91,6 +95,22 @@ type desktopSessionManager struct {
 func newDesktopSessionManager(opts *cli.Options, paths Paths, cfg *config.Config, save saveRuntimeFunc, con *console.Console) *desktopSessionManager {
 	mic := cfg.MicEnabled
 	clip := cfg.ClipboardSync && !opts.NoClipboard
+	file := cfg.FileTransfer
+	transfer := filetransfer.NewManager(paths.Adb)
+	if con != nil {
+		transfer.SetLogger(func(kind, text string) {
+			switch kind {
+			case "ok":
+				con.Ok(text)
+			case "warn":
+				con.Warn(text)
+			case "error":
+				con.Bad(text)
+			default:
+				con.Info(text)
+			}
+		})
+	}
 	return &desktopSessionManager{
 		paths:       paths,
 		opts:        opts,
@@ -99,6 +119,8 @@ func newDesktopSessionManager(opts *cli.Options, paths Paths, cfg *config.Config
 		noClipboard: opts.NoClipboard,
 		micEnabled:  mic,
 		clipEnabled: clip,
+		fileEnabled: file,
+		transfer:    transfer,
 		snapshot:    uibridge.SessionState{State: sessionIdle},
 		cmdCh:       make(chan sessionCommand, 16),
 		eventCh:     make(chan sessionEvent, 64),
@@ -118,19 +140,21 @@ func (m *desktopSessionManager) Session() uibridge.SessionState {
 	st := normalizeSessionState(m.snapshot)
 	st.MicEnabled = m.micEnabled
 	st.ClipboardSync = m.clipEnabled
+	st.FileTransfer = m.fileEnabled
 	return st
 }
 
-func (m *desktopSessionManager) features() (bool, bool) {
+func (m *desktopSessionManager) features() (bool, bool, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.micEnabled, m.clipEnabled
+	return m.micEnabled, m.clipEnabled, m.fileEnabled
 }
 
-func (m *desktopSessionManager) setRuntimeFeatures(mic, clip bool) {
+func (m *desktopSessionManager) setRuntimeFeatures(mic, clip, file bool) {
 	m.mu.Lock()
 	m.micEnabled = mic
 	m.clipEnabled = clip
+	m.fileEnabled = file
 	m.mu.Unlock()
 }
 
@@ -142,7 +166,7 @@ func onOffText(enabled bool) string {
 }
 
 func allFeaturesOffMessage() string {
-	return "所有功能均已关闭（麦克风、剪贴板同步）。在功能设置中开启至少一项并保存后将自动连接。"
+	return "所有功能均已关闭。在功能设置中开启至少一项并保存后将自动连接。"
 }
 
 func (m *desktopSessionManager) setSnapshot(st uibridge.SessionState) {
@@ -174,7 +198,7 @@ func (m *desktopSessionManager) RequestConnect(req uibridge.ConnectRequest) erro
 		req.Serial = req.Address
 	}
 	m.mu.RLock()
-	started, fatal, micEnabled, clipEnabled := m.started, m.fatalErr, m.micEnabled, m.clipEnabled
+	started, fatal, micEnabled, clipEnabled, fileEnabled := m.started, m.fatalErr, m.micEnabled, m.clipEnabled, m.fileEnabled
 	m.mu.RUnlock()
 	if fatal != nil {
 		return fmt.Errorf("后台启动失败：%v", fatal)
@@ -182,8 +206,8 @@ func (m *desktopSessionManager) RequestConnect(req uibridge.ConnectRequest) erro
 	if !started {
 		return errors.New("后台会话尚未就绪，请稍候重试")
 	}
-	if !micEnabled && !clipEnabled {
-		return errors.New("麦克风与剪贴板同步均已关闭，请先在功能设置中开启至少一项并保存")
+	if !micEnabled && !clipEnabled && !fileEnabled {
+		return errors.New("所有功能均已关闭，请先在功能设置中开启至少一项并保存")
 	}
 	select {
 	case m.cmdCh <- sessionCommand{kind: "connect", req: req}:
@@ -227,7 +251,7 @@ func (m *desktopSessionManager) UpdateFeatures(req uibridge.FeatureRequest) erro
 	}
 	reply := make(chan error, 1)
 	select {
-	case m.cmdCh <- sessionCommand{kind: "features", mic: req.MicEnabled, clip: req.ClipboardSync, reply: reply}:
+	case m.cmdCh <- sessionCommand{kind: "features", mic: req.MicEnabled, clip: req.ClipboardSync, file: req.FileTransfer, reply: reply}:
 	default:
 		return errors.New("后台命令较多，请稍后重试")
 	}
@@ -242,6 +266,74 @@ func (m *desktopSessionManager) UpdateFeatures(req uibridge.FeatureRequest) erro
 	case <-runCtx.Done():
 		return errors.New("后台正在退出")
 	}
+}
+
+// TransferState 返回后台当前/最近一次文件传输任务状态。
+func (m *desktopSessionManager) TransferState() uibridge.TransferState {
+	if m.transfer == nil {
+		return uibridge.TransferState{Phase: filetransfer.PhaseIdle}
+	}
+	st := m.transfer.State()
+	return uibridge.TransferState{
+		TaskID:         st.TaskID,
+		Kind:           st.Kind,
+		Phase:          st.Phase,
+		Serial:         st.Serial,
+		CurrentFile:    st.CurrentFile,
+		CurrentPercent: st.CurrentPercent,
+		Percent:        st.Percent,
+		BytesDone:      st.BytesDone,
+		BytesTotal:     st.BytesTotal,
+		SpeedBps:       st.SpeedBps,
+		ElapsedMs:      st.ElapsedMs,
+		Summary:        st.Summary,
+		Error:          st.Error,
+	}
+}
+
+// StartTransfer 校验功能开关、当前活动会话与请求参数后，按需启动一次 push/pull 任务（严格单任务）。
+func (m *desktopSessionManager) StartTransfer(req uibridge.TransferRequest) error {
+	if err := uibridge.ValidateTransferRequest(req); err != nil {
+		return err
+	}
+	m.mu.RLock()
+	started, fatal, fileEnabled, snap := m.started, m.fatalErr, m.fileEnabled, normalizeSessionState(m.snapshot)
+	m.mu.RUnlock()
+	if fatal != nil {
+		return fmt.Errorf("后台启动失败：%v", fatal)
+	}
+	if !started {
+		return errors.New("后台会话尚未就绪，请稍候重试")
+	}
+	if !fileEnabled {
+		return errors.New("文件互传已关闭，请先在「功能」页开启并保存")
+	}
+	if snap.State != sessionRunning || strings.TrimSpace(snap.Serial) == "" {
+		return errors.New("请先连接手机并等待会话运行中，再开始传输")
+	}
+	if m.transfer == nil {
+		return errors.New("文件传输管理器不可用")
+	}
+	ftReq := filetransfer.Request{
+		Kind:        req.Kind,
+		Serial:      snap.Serial,
+		LocalPaths:  req.LocalPaths,
+		RemotePaths: req.RemotePaths,
+		RemoteDir:   req.RemoteDir,
+		LocalDir:    req.LocalDir,
+	}
+	if err := m.transfer.Start(ftReq); err != nil {
+		return err
+	}
+	return nil
+}
+
+// CancelTransfer 取消后台正在进行的文件传输任务。
+func (m *desktopSessionManager) CancelTransfer() error {
+	if m.transfer == nil {
+		return nil
+	}
+	return m.transfer.Cancel()
 }
 
 func (m *desktopSessionManager) emitEvent(ev sessionEvent) {
@@ -469,6 +561,10 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 			session.Release(lock)
 		}
 	}()
+	if m.transfer != nil {
+		// 必须在关闭专用 ADB server Job 与释放会话锁之前结束文件传输 adb 子进程。
+		defer m.transfer.Shutdown(5 * time.Second)
+	}
 
 	ensureInfra := func() error {
 		if infraReady {
@@ -526,6 +622,7 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 	rt := newFeatureRuntime(ctx, []featureSpec{
 		{ID: featureMic, Validate: validateMicFeature(m.paths), NewWorker: func() featureWorker { return newMicWorker(env) }},
 		{ID: featureClipboard, Validate: validateClipboardFeature(m.paths), NewWorker: func() featureWorker { return newClipboardWorker(env) }},
+		{ID: featureFile, Validate: validateFileTransferFeature(m.paths), NewWorker: func() featureWorker { return newFileTransferWorker(env) }},
 	}, func(ev featureEvent) {
 		m.emitEvent(sessionEvent{kind: "feature", feature: &ev})
 	})
@@ -534,11 +631,12 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 	m.mu.Unlock()
 	defer m.shutdownFeatures()
 
-	mic0, clip0 := m.features()
+	mic0, clip0, file0 := m.features()
 	rt.SetDesired(featureMic, mic0)
 	rt.SetDesired(featureClipboard, clip0)
+	rt.SetDesired(featureFile, file0)
 
-	if mic0 || clip0 {
+	if mic0 || clip0 || file0 {
 		if err := ensureInfra(); err != nil {
 			<-ctx.Done()
 			return
@@ -585,9 +683,9 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 		}()
 	}
 
-	handleFeatures := func(mic, clip bool) error {
-		oldMic, oldClip := m.features()
-		if mic == oldMic && clip == oldClip {
+	handleFeatures := func(mic, clip, file bool) error {
+		oldMic, oldClip, oldFile := m.features()
+		if mic == oldMic && clip == oldClip && file == oldFile {
 			return nil
 		}
 		if mic && !oldMic {
@@ -600,16 +698,26 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 				return err
 			}
 		}
-		if (mic || clip) && !infraReady {
+		if file && !oldFile {
+			if err := validateFileTransferFeature(m.paths)(m.loadLatestConfig()); err != nil {
+				return err
+			}
+		}
+		if (mic || clip || file) && !infraReady {
 			if err := ensureInfra(); err != nil {
 				return err
 			}
 		}
 
-		m.setRuntimeFeatures(mic, clip)
+		m.setRuntimeFeatures(mic, clip, file)
 		rt.SetDesired(featureMic, mic)
 		rt.SetDesired(featureClipboard, clip)
-		m.con.Info(fmt.Sprintf("功能开关已更新：麦克风%s，剪贴板同步%s。", onOffText(mic), onOffText(clip)))
+		rt.SetDesired(featureFile, file)
+		if !file && m.transfer != nil {
+			// 关闭文件互传时立即取消正在进行的传输，未开始的任务随后会被 StartTransfer 拒绝。
+			_ = m.transfer.Cancel()
+		}
+		m.con.Info(fmt.Sprintf("功能开关已更新：麦克风%s，剪贴板同步%s，文件互传%s。", onOffText(mic), onOffText(clip), onOffText(file)))
 
 		setAllOffState := func() {
 			m.setSnapshot(uibridge.SessionState{State: sessionIdle, Message: allFeaturesOffMessage()})
@@ -622,7 +730,7 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 				return nil
 			}
 			if current.canceled {
-				if !mic && !clip {
+				if !mic && !clip && !file {
 					pending = nil
 					setAllOffState()
 				} else if pending == nil {
@@ -633,7 +741,7 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 				}
 				return nil
 			}
-			if !mic && !clip {
+			if !mic && !clip && !file {
 				pending = nil
 				setAllOffState()
 				rt.UnbindAll()
@@ -644,7 +752,7 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 			// 不重启设备会话，也不重启其他未变化的功能。
 			return nil
 		}
-		if !mic && !clip {
+		if !mic && !clip && !file {
 			pending = nil
 			setAllOffState()
 			return nil
@@ -701,7 +809,7 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 		}
 	}
 
-	if mic0 || clip0 {
+	if mic0 || clip0 || file0 {
 		m.setSnapshot(uibridge.SessionState{State: sessionConnecting, Message: "正在寻找可用设备…"})
 		startJob("auto", nil)
 	}
@@ -712,6 +820,9 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 			switch cmd.kind {
 			case "connect":
 				manualDisconnected = false
+				if m.transfer != nil {
+					_ = m.transfer.Cancel()
+				}
 				r := cmd.req
 				if r.DeviceName == "" {
 					r.DeviceName = requestDisplayName(&r)
@@ -737,6 +848,9 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 			case "disconnect":
 				prev := m.Session()
 				manualDisconnected = true
+				if m.transfer != nil {
+					_ = m.transfer.Cancel()
+				}
 				m.con.Info("正在断开所有连接……")
 				m.setSnapshot(uibridge.SessionState{
 					State:      sessionDisconnected,
@@ -755,7 +869,7 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 					startJob("disconnect", nil)
 				}
 			case "features":
-				err := handleFeatures(cmd.mic, cmd.clip)
+				err := handleFeatures(cmd.mic, cmd.clip, cmd.file)
 				if cmd.reply != nil {
 					cmd.reply <- err
 				}
@@ -795,6 +909,9 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 				}
 				rt.UnbindAll()
 				current = nil
+				if m.transfer != nil {
+					_ = m.transfer.Cancel()
+				}
 				if pending != nil {
 					p := pending
 					pending = nil

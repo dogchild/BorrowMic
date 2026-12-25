@@ -2,11 +2,14 @@ package settings
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"golang.org/x/sys/windows"
 
 	"borrowmic/internal/adb"
 	"borrowmic/internal/config"
@@ -516,6 +519,10 @@ type testUIControl struct {
 	disconnects int
 	featureReqs []uibridge.FeatureRequest
 	featureErr  error
+	transfer    uibridge.TransferState
+	transfers   []uibridge.TransferRequest
+	transferErr error
+	cancelCount int
 }
 
 func (c *testUIControl) Session() uibridge.SessionState {
@@ -547,6 +554,30 @@ func (c *testUIControl) UpdateFeatures(req uibridge.FeatureRequest) error {
 	c.featureReqs = append(c.featureReqs, req)
 	c.session.MicEnabled = req.MicEnabled
 	c.session.ClipboardSync = req.ClipboardSync
+	c.session.FileTransfer = req.FileTransfer
+	return nil
+}
+
+func (c *testUIControl) TransferState() uibridge.TransferState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.transfer
+}
+
+func (c *testUIControl) StartTransfer(req uibridge.TransferRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.transferErr != nil {
+		return c.transferErr
+	}
+	c.transfers = append(c.transfers, req)
+	return nil
+}
+
+func (c *testUIControl) CancelTransfer() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancelCount++
 	return nil
 }
 
@@ -662,15 +693,15 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 	})
 	t.Cleanup(svc.Shutdown)
 
-	if err := svc.SaveFeatures(false, true, true); err != nil {
+	if err := svc.SaveFeatures(false, true, true, true); err != nil {
 		t.Fatal(err)
 	}
 	saved := config.Load(cfgPath, nil)
-	if saved.MicEnabled || !saved.ClipboardSync || !saved.StartInTray {
+	if saved.MicEnabled || !saved.ClipboardSync || !saved.FileTransfer || !saved.StartInTray {
 		t.Fatalf("配置未完整保存：%+v", saved)
 	}
 	ctrl.mu.Lock()
-	if len(ctrl.featureReqs) != 1 || ctrl.featureReqs[0].MicEnabled || !ctrl.featureReqs[0].ClipboardSync {
+	if len(ctrl.featureReqs) != 1 || ctrl.featureReqs[0].MicEnabled || !ctrl.featureReqs[0].ClipboardSync || !ctrl.featureReqs[0].FileTransfer {
 		t.Fatalf("featureReqs=%+v", ctrl.featureReqs)
 	}
 	ctrl.mu.Unlock()
@@ -678,7 +709,7 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.AppliedClipboardSync || st.AppliedMicEnabled {
+	if !st.AppliedClipboardSync || st.AppliedMicEnabled || !st.AppliedFileTransfer || !st.FileTransfer {
 		t.Fatalf("Applied 字段未反映后台运行状态：%+v", st)
 	}
 
@@ -686,12 +717,12 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 	ctrl.mu.Lock()
 	ctrl.featureErr = errors.New("缺少 scrcpy-server")
 	ctrl.mu.Unlock()
-	err = svc.SaveFeatures(true, false, false)
+	err = svc.SaveFeatures(true, false, false, false)
 	if err == nil || !strings.Contains(err.Error(), "配置已保存") || !strings.Contains(err.Error(), "缺少 scrcpy-server") {
 		t.Fatalf("热应用失败错误应明确，err=%v", err)
 	}
 	saved = config.Load(cfgPath, nil)
-	if !saved.MicEnabled || saved.ClipboardSync || saved.StartInTray {
+	if !saved.MicEnabled || saved.ClipboardSync || saved.FileTransfer || saved.StartInTray {
 		t.Fatalf("热应用失败后配置仍应保存：%+v", saved)
 	}
 
@@ -705,10 +736,248 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 		Version:    "test",
 	})
 	t.Cleanup(offline.Shutdown)
-	if err := offline.SaveFeatures(false, false, true); err != nil {
+	if err := offline.SaveFeatures(false, false, false, true); err != nil {
 		t.Fatalf("后台未运行时 SaveFeatures 应只保存：%v", err)
 	}
-	if saved = config.Load(cfgPath, nil); saved.MicEnabled || saved.ClipboardSync || !saved.StartInTray {
+	if saved = config.Load(cfgPath, nil); saved.MicEnabled || saved.ClipboardSync || saved.FileTransfer || !saved.StartInTray {
 		t.Fatalf("后台未运行保存结果异常：%+v", saved)
+	}
+}
+
+func TestParseLsOutputSortsAndHidesRestrictedDirs(t *testing.T) {
+	raw := "Movies/\r\nDownload/\r\nnotes.txt\r\n.\r\n..\r\nPictures/\r\n 前导空格.txt\r\n"
+	entries := parseLsOutput(raw, "/sdcard")
+	want := []string{"Download/", "Movies/", "Pictures/", " 前导空格.txt", "notes.txt"}
+	if len(entries) != len(want) {
+		t.Fatalf("entries=%+v", entries)
+	}
+	for i, e := range entries {
+		if e.Name+map[bool]string{true: "/", false: ""}[e.IsDir] != want[i] {
+			t.Fatalf("entry[%d]=%+v want %s", i, e, want[i])
+		}
+		if e.Path != "/sdcard/"+e.Name {
+			t.Fatalf("entry path=%q", e.Path)
+		}
+	}
+	entries = parseLsOutput("data/\nobb/\nDocuments/\nfoo.txt\n", "/sdcard/Android")
+	if len(entries) != 2 || entries[0].Name != "Documents" || entries[1].Name != "foo.txt" {
+		t.Fatalf("Android dir entries=%+v", entries)
+	}
+	if !restrictedAndroidDir("/sdcard/Android/data/x") || !restrictedAndroidDir("/sdcard/Android/obb") || restrictedAndroidDir("/sdcard/Android/datax") {
+		t.Fatal("restrictedAndroidDir mismatch")
+	}
+}
+
+func TestParseLsOutputDoesNotTruncateOver2000Entries(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 2500; i++ {
+		fmt.Fprintf(&b, "文件%04d.txt\r\n", i)
+	}
+	entries := parseLsOutput(b.String(), "/sdcard/批量")
+	if len(entries) != 2500 {
+		t.Fatalf("entries=%d, want 2500", len(entries))
+	}
+	if entries[0].Name != "文件0000.txt" || entries[2499].Name != "文件2499.txt" {
+		t.Fatalf("first=%q last=%q", entries[0].Name, entries[2499].Name)
+	}
+}
+
+func TestListLocalDirSortsAndDoesNotRecurse(t *testing.T) {
+	dir := t.TempDir()
+	writeFile := func(rel string, data []byte) string {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	writeFile("b.txt", []byte("bb"))
+	writeFile("A.txt", []byte("a"))
+	writeFile("子目录/嵌套/深层.txt", []byte("deep"))
+	if err := os.MkdirAll(filepath.Join(dir, "a目录"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Options{Root: t.TempDir(), ConfigPath: filepath.Join(t.TempDir(), "config.json")})
+	t.Cleanup(svc.Shutdown)
+	got, err := svc.ListLocalDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != filepath.Clean(dir) {
+		t.Fatalf("path=%q", got.Path)
+	}
+	want := []string{"a目录/", "子目录/", "A.txt", "b.txt"}
+	if len(got.Entries) != len(want) {
+		t.Fatalf("entries=%+v", got.Entries)
+	}
+	for i, w := range want {
+		e := got.Entries[i]
+		name := e.Name
+		if e.IsDir {
+			name += "/"
+		}
+		if name != w {
+			t.Fatalf("entry[%d]=%q want %q", i, name, w)
+		}
+		if e.Path != filepath.Join(dir, e.Name) {
+			t.Fatalf("entry path=%q", e.Path)
+		}
+	}
+	if got.Entries[0].Path != filepath.Join(dir, "a目录") || got.Entries[2].Size != 1 {
+		t.Fatalf("unexpected entries: %+v", got.Entries)
+	}
+	// 不递归：嵌套目录内的文件不应出现在顶层结果中。
+	for _, e := range got.Entries {
+		if e.Name == "深层.txt" {
+			t.Fatal("ListLocalDir must not recurse")
+		}
+	}
+	if _, err := svc.ListLocalDir(filepath.Join(dir, "b.txt")); err == nil {
+		t.Fatal("non-directory should fail")
+	}
+	if _, err := svc.ListLocalDir("relative/path"); err == nil {
+		t.Fatal("relative path should fail")
+	}
+	if _, err := svc.ListLocalDir(filepath.Join(dir, "不存在")); err == nil {
+		t.Fatal("missing directory should fail")
+	}
+}
+
+func TestSaveTransferDirsPersistAndExposeInState(t *testing.T) {
+	svc, cfgPath := newTestService(t)
+	cfg := config.Default()
+	cfg.LastSerial = "keep-me"
+	cfg.PairedDevices = []config.PairedDevice{{ID: "S1", Name: "Phone"}}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	localDir := filepath.Join(t.TempDir(), "我的下载", "手机文件")
+	if err := svc.SavePushRemoteDir("/sdcard/Pictures/旅行/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SavePullLocalDir(localDir + string(os.PathSeparator)); err != nil {
+		t.Fatal(err)
+	}
+	saved := config.Load(cfgPath, nil)
+	if saved.LastPushRemoteDir != "/sdcard/Pictures/旅行" || saved.LastPullLocalDir != filepath.Clean(localDir) {
+		t.Fatalf("saved dirs mismatch: push=%q pull=%q", saved.LastPushRemoteDir, saved.LastPullLocalDir)
+	}
+	if saved.LastSerial != "keep-me" || len(saved.PairedDevices) != 1 || saved.PairedDevices[0].ID != "S1" {
+		t.Fatalf("unrelated config fields lost: %+v", saved)
+	}
+	for name, getState := range map[string]func() (*State, error){
+		"GetSavedState": svc.GetSavedState,
+		"GetState":      svc.GetState,
+	} {
+		st, err := getState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.PushRemoteDir != "/sdcard/Pictures/旅行" || st.PullLocalDir != filepath.Clean(localDir) {
+			t.Fatalf("%s dirs mismatch: push=%q pull=%q", name, st.PushRemoteDir, st.PullLocalDir)
+		}
+	}
+	for _, bad := range []string{"", "/etc", "/sdcard/Android/data", "/sdcard/../etc"} {
+		if err := svc.SavePushRemoteDir(bad); err == nil {
+			t.Fatalf("invalid push remote dir %q should fail", bad)
+		}
+	}
+	for _, bad := range []string{"", "relative/dir", "bad\x00dir"} {
+		if err := svc.SavePullLocalDir(bad); err == nil {
+			t.Fatalf("invalid pull local dir %q should fail", bad)
+		}
+	}
+	saved = config.Load(cfgPath, nil)
+	if saved.LastPushRemoteDir != "/sdcard/Pictures/旅行" || saved.LastPullLocalDir != filepath.Clean(localDir) {
+		t.Fatalf("invalid saves should not overwrite remembered dirs: %+v", saved)
+	}
+}
+
+func TestGetDefaultDownloadDirUsesConfiguredKnownFolder(t *testing.T) {
+	svc := New(Options{Root: t.TempDir()})
+	got := svc.GetDefaultDownloadDir()
+	if got == "" {
+		t.Fatal("GetDefaultDownloadDir should return a path")
+	}
+	want, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, windows.KF_FLAG_DONT_VERIFY)
+	if err == nil && strings.TrimSpace(want) != "" {
+		if got != strings.TrimSpace(want) {
+			t.Fatalf("GetDefaultDownloadDir()=%q, want configured Downloads known folder %q (must not use KF_FLAG_DEFAULT_PATH)", got, strings.TrimSpace(want))
+		}
+	}
+}
+
+func TestTransferServiceForwardingAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	bridgePath := filepath.Join(dir, "bin", "ui-bridge.json")
+	if err := config.Save(cfgPath, config.Default()); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &testUIControl{
+		session:  uibridge.SessionState{State: "running", Serial: "192.168.8.4:38973", FileTransfer: true},
+		transfer: uibridge.TransferState{TaskID: 3, Kind: "pull", Phase: "running", Percent: 30},
+	}
+	br, err := uibridge.StartWithControl(bridgePath, uibridge.NewHub(20), "test", os.Getpid(), ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+	svc := New(Options{
+		Root:       dir,
+		AdbPath:    filepath.Join(dir, "scrcpy", "adb.exe"),
+		ConfigPath: cfgPath,
+		LockPath:   filepath.Join(dir, "bin", "session.lock"),
+		BridgePath: bridgePath,
+		Version:    "test",
+	})
+	t.Cleanup(svc.Shutdown)
+
+	if st := svc.GetTransferState(); st.TaskID != 3 || st.Percent != 30 {
+		t.Fatalf("GetTransferState=%+v", st)
+	}
+	if err := svc.StartTransfer("push", []string{`C:\a.txt`}, nil, "/sdcard/Pictures", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartTransfer("pull", nil, []string{"/sdcard/Download/a.jpg"}, "", `C:\Users\L\Downloads`); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartTransfer("push", nil, nil, "/sdcard/Download", ""); err == nil {
+		t.Fatal("invalid request should fail before bridge")
+	}
+	if err := svc.CancelTransfer(); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if len(ctrl.transfers) != 2 || ctrl.transfers[0].Kind != "push" || ctrl.transfers[0].RemoteDir != "/sdcard/Pictures" ||
+		ctrl.transfers[1].Kind != "pull" || ctrl.transfers[1].LocalDir != `C:\Users\L\Downloads` || ctrl.cancelCount != 1 {
+		t.Fatalf("transfers=%+v cancel=%d", ctrl.transfers, ctrl.cancelCount)
+	}
+	ctrl.transferErr = errors.New("当前已有传输任务正在进行")
+	ctrl.mu.Unlock()
+	if err := svc.StartTransfer("pull", nil, []string{"/sdcard/Download/a.jpg"}, "", `C:\out`); err == nil || !strings.Contains(err.Error(), "当前已有传输任务") {
+		t.Fatalf("bridge error should surface: %v", err)
+	}
+	ctrl.setSession(uibridge.SessionState{State: "idle"})
+	if _, err := svc.ListPhoneDir("/sdcard"); err == nil || !strings.Contains(err.Error(), "会话运行中") {
+		t.Fatalf("ListPhoneDir without running session err=%v", err)
+	}
+	if _, err := svc.ListPhoneDir("/etc"); err == nil {
+		t.Fatal("ListPhoneDir outside /sdcard should fail")
+	}
+	if _, err := svc.ListPhoneDir("/sdcard/Android/data"); err == nil || !strings.Contains(err.Error(), "Android/data") {
+		t.Fatalf("ListPhoneDir restricted dir err=%v", err)
+	}
+	if svc.GetDefaultDownloadDir() == "" {
+		t.Fatal("GetDefaultDownloadDir should return a path")
+	}
+	offline := New(Options{Root: dir, ConfigPath: cfgPath, BridgePath: filepath.Join(dir, "missing.json")})
+	t.Cleanup(offline.Shutdown)
+	if st := offline.GetTransferState(); st.Phase != "idle" {
+		t.Fatalf("offline state=%+v", st)
 	}
 }

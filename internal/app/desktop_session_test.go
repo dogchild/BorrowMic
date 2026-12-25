@@ -522,6 +522,46 @@ func TestDesktopSessionHotFeaturesLazyInitAndAutoReconnectMock(t *testing.T) {
 	}
 }
 
+func TestDesktopSessionFileTransferOnlyAutoConnectAndDetectDisconnectMock(t *testing.T) {
+	m := setupMockRoot(t)
+	cfg := config.Default()
+	cfg.MicEnabled = false
+	cfg.ClipboardSync = false
+	cfg.FileTransfer = true
+	cfg.LastWirelessAddress = "192.168.50.2:40001"
+	cfg.PairedDevices = []config.PairedDevice{{
+		ID: "SN-A", Name: "手机A", Model: "MockPhone 2206123SC", Address: "192.168.50.2:40001",
+	}}
+	m.write(t, "devices.txt", "192.168.50.2:40001 device product:mock model:MockPhone device:mock transport_id:1\n")
+	m.write(t, "serialno-map.txt", "192.168.50.2:40001=SN-A\n")
+	rt := startTestDesktopRuntime(t, m, cfg, 1, 1)
+
+	running := waitDesktopState(t, rt.mgr, 5*time.Second, "仅开启文件互传启动后自动连接", func(st uibridge.SessionState) bool {
+		return st.State == "running" && st.DeviceID == "SN-A"
+	})
+	if !running.FileTransfer || running.MicEnabled || running.ClipboardSync {
+		t.Fatalf("仅文件互传时快照开关异常：%+v", running)
+	}
+	if scrcpyCallCount(m) != 0 {
+		t.Fatalf("仅文件互传时不应启动 scrcpy：\n%s", m.read("scrcpy-calls.log"))
+	}
+
+	// 仅文件互传时没有 scrcpy 连接可感知断线，心跳应发现设备丢失并进入统一重连。
+	m.write(t, "connect-fail.txt", "1\n")
+	m.write(t, "devices.txt", "")
+	waitDesktopState(t, rt.mgr, 12*time.Second, "文件互传心跳检测设备断开后进入重连", func(st uibridge.SessionState) bool {
+		return st.State == "reconnecting"
+	})
+
+	rt.stop()
+	if !rt.stopped {
+		t.Fatal("管理器退出超时")
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "bin", "session.lock")); !os.IsNotExist(err) {
+		t.Fatal("退出后应释放 session.lock")
+	}
+}
+
 func TestDesktopSessionDisconnectAllWhenAllFeaturesOffMock(t *testing.T) {
 	m := setupMockRoot(t)
 	cfg := config.Default()

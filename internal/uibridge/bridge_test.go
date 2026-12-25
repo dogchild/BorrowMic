@@ -77,6 +77,10 @@ type fakeControl struct {
 	connectErr   error
 	featureCalls []FeatureRequest
 	featureErr   error
+	transfer     TransferState
+	transferReqs []TransferRequest
+	transferErr  error
+	cancelCalls  int
 }
 
 func (f *fakeControl) Session() SessionState {
@@ -111,7 +115,76 @@ func (f *fakeControl) UpdateFeatures(req FeatureRequest) error {
 	f.featureCalls = append(f.featureCalls, req)
 	f.state.MicEnabled = req.MicEnabled
 	f.state.ClipboardSync = req.ClipboardSync
+	f.state.FileTransfer = req.FileTransfer
 	return nil
+}
+
+func (f *fakeControl) TransferState() TransferState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.transfer
+}
+
+func (f *fakeControl) StartTransfer(req TransferRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.transferErr != nil {
+		return f.transferErr
+	}
+	f.transferReqs = append(f.transferReqs, req)
+	f.transfer = TransferState{TaskID: 1, Kind: req.Kind, Phase: "running", Percent: 10}
+	return nil
+}
+
+func (f *fakeControl) CancelTransfer() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancelCalls++
+	return nil
+}
+
+func TestBridgeTransferEndpoints(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ui-bridge.json")
+	ctrl := &fakeControl{transfer: TransferState{TaskID: 7, Kind: "push", Phase: "running", Percent: 42, SpeedBps: 1234}}
+	br, err := StartWithControl(path, NewHub(10), "test", 1, ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+	client, err := OpenClient(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := client.TransferState()
+	if err != nil || st.TaskID != 7 || st.Percent != 42 {
+		t.Fatalf("TransferState=%+v err=%v", st, err)
+	}
+	if err := client.StartTransfer(TransferRequest{Kind: "push", LocalPaths: []string{`C:\a.txt`}, RemoteDir: "/sdcard/Download"}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if len(ctrl.transferReqs) != 1 || ctrl.transferReqs[0].RemoteDir != "/sdcard/Download" {
+		t.Fatalf("transferReqs=%+v", ctrl.transferReqs)
+	}
+	ctrl.mu.Unlock()
+	if err := client.StartTransfer(TransferRequest{Kind: "push", RemoteDir: "/sdcard/Download"}); err == nil {
+		t.Fatal("push 缺少本地路径应被拒绝")
+	}
+	if err := client.StartTransfer(TransferRequest{Kind: "pull", RemotePaths: []string{"/sdcard/a"}}); err == nil {
+		t.Fatal("pull 缺少本地目录应被拒绝")
+	}
+	if err := client.CancelTransfer(); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if ctrl.cancelCalls != 1 {
+		t.Fatalf("cancelCalls=%d", ctrl.cancelCalls)
+	}
+	ctrl.transferErr = errTestControl
+	ctrl.mu.Unlock()
+	if err := client.StartTransfer(TransferRequest{Kind: "pull", RemotePaths: []string{"/sdcard/a"}, LocalDir: `C:\out`}); err == nil {
+		t.Fatal("后台拒绝开始传输时应返回错误")
+	}
 }
 
 func TestBridgeControlEndpoints(t *testing.T) {

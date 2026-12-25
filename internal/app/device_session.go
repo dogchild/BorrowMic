@@ -169,7 +169,7 @@ func (m *desktopSessionManager) runDeviceJob(ctx context.Context, job *sessionJo
 		return failIdle("保存已连接设备信息失败：" + err.Error())
 	}
 	if info.SDK < 30 || info.SDK == 0 {
-		return failIdle(fmt.Sprintf("手机 Android SDK=%d（Android %s）；麦克风采集与剪贴板同步需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
+		return failIdle(fmt.Sprintf("手机 Android SDK=%d（Android %s）；麦克风采集、剪贴板同步与文件互传需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
 	}
 	if info.SDK == 30 {
 		m.con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")
@@ -212,7 +212,7 @@ func (m *desktopSessionManager) runDeviceJob(ctx context.Context, job *sessionJo
 				return failIdle("保存重连后的设备信息失败：" + err.Error())
 			}
 			if info.SDK < 30 || info.SDK == 0 {
-				return failIdle(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；麦克风采集与剪贴板同步需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
+				return failIdle(fmt.Sprintf("重连后的设备 Android SDK=%d（Android %s）；麦克风采集、剪贴板同步与文件互传需要 Android 11（SDK 30）及以上。", info.SDK, info.Release))
 			}
 			if info.SDK == 30 {
 				m.con.Warn("Android 11 启动 scrcpy 时手机必须保持解锁；建议升级到 Android 12+。")

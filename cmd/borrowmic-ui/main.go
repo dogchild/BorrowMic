@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"borrowmic/internal/adb"
 	"borrowmic/internal/app"
@@ -111,12 +112,13 @@ func main() {
 	winMu.Lock()
 	restore := resolveWindowPlacement(loadSavedWindowPlacement(paths.Config), initialWorkAreas(wailsApp))
 	windowOptions := application.WebviewWindowOptions{
-		Title:            "借麦设置",
+		Title:            "借麦 BorrowMic",
 		Width:            restore.Width,
 		Height:           restore.Height,
 		MinWidth:         minWindowWidth,
 		MinHeight:        minWindowHeight,
 		Frameless:        true,
+		EnableFileDrop:   true,
 		BackgroundColour: application.NewRGB(26, 21, 50),
 		Windows: application.WindowsWindow{
 			Theme: application.Dark,
@@ -136,6 +138,16 @@ func main() {
 	}
 	win = wailsApp.Window.NewWithOptions(windowOptions)
 	winMu.Unlock()
+	uiService.dialogApp = wailsApp
+	uiService.dialogWindow = win
+	win.OnWindowEvent(events.Common.WindowFilesDropped, func(event *application.WindowEvent) {
+		files := event.Context().DroppedFiles()
+		details := event.Context().DropTargetDetails()
+		wailsApp.Event.Emit("transfer:files-dropped", map[string]any{
+			"files":   files,
+			"details": details,
+		})
+	})
 
 	var initialPlacement *config.WindowPlacement
 	if !restore.Centered {
