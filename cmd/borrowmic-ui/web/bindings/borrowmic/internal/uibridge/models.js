@@ -80,6 +80,13 @@ export class SessionState {
              */
             this["clipboardSync"] = false;
         }
+        if (!("fileTransfer" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["fileTransfer"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -92,5 +99,121 @@ export class SessionState {
     static createFrom($$source = {}) {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new SessionState(/** @type {Partial<SessionState>} */($$parsedSource));
+    }
+}
+
+/**
+ * TransferState 是后台当前/最近一次文件传输任务的快照（仅保存在内存中）。
+ */
+export class TransferState {
+    /**
+     * Creates a new TransferState instance.
+     * @param {Partial<TransferState>} [$$source = {}] - The source object to create the TransferState.
+     */
+    constructor($$source = {}) {
+        if (!("taskId" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["taskId"] = 0;
+        }
+        if (!("kind" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["kind"] = "";
+        }
+        if (!("phase" in $$source)) {
+            /**
+             * idle | running | success | failed | cancelled
+             * @member
+             * @type {string}
+             */
+            this["phase"] = "";
+        }
+        if (!("serial" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["serial"] = "";
+        }
+        if (!("currentFile" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["currentFile"] = "";
+        }
+        if (!("currentPercent" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["currentPercent"] = 0;
+        }
+        if (!("percent" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["percent"] = 0;
+        }
+        if (!("bytesDone" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["bytesDone"] = 0;
+        }
+        if (!("bytesTotal" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["bytesTotal"] = 0;
+        }
+        if (!("speedBps" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["speedBps"] = 0;
+        }
+        if (!("elapsedMs" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["elapsedMs"] = 0;
+        }
+        if (!("summary" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["summary"] = "";
+        }
+        if (!("error" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["error"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TransferState instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {TransferState}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TransferState(/** @type {Partial<TransferState>} */($$parsedSource));
     }
 }

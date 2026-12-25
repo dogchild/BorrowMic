@@ -42,6 +42,7 @@
     <nav class="tabs" role="tablist" aria-label="设置分类">
       <button class="tab active" type="button" role="tab" data-tab="connect" aria-selected="true">连接</button>
       <button class="tab" type="button" role="tab" data-tab="features" aria-selected="false">功能</button>
+      <button class="tab" type="button" role="tab" data-tab="filetransfer" aria-selected="false">文件互传</button>
       <button class="tab" type="button" role="tab" data-tab="logs" aria-selected="false">日志</button>
     </nav>
 
@@ -152,11 +153,11 @@
                 <span class="feature-desc">手机与电脑双向同步纯文本剪贴板（仅手机亮屏并解锁时可用）</span>
               </span>
             </label>
-            <label class="feature-row disabled" for="chk-file">
-              <input type="checkbox" id="chk-file" disabled>
+            <label class="feature-row" for="chk-file">
+              <input type="checkbox" id="chk-file">
               <span class="feature-text">
-                <span class="feature-title">文件互传 <span class="badge soon">即将推出</span></span>
-                <span class="feature-desc">在手机与电脑之间传输文件，后续版本提供</span>
+                <span class="feature-title">文件互传</span>
+                <span class="feature-desc">电脑向手机推送文件/目录，或把手机文件/目录拉取到电脑（默认关闭；仅电脑端发起）</span>
               </span>
             </label>
           </div>
@@ -185,7 +186,107 @@
           <span id="feature-status" class="feature-status" role="status"></span>
         </div>
 
-        <p class="footnote">关闭设置窗口会结束设置程序并释放界面资源；后台继续驻留托盘，双击托盘图标可再次打开设置。</p>
+        <p class="footnote">关闭设置窗口会结束设置程序并释放界面资源；后台继续驻留托盘，双击托盘图标可再次打开设置。进行中的文件传输不会因关闭设置窗口而中断。</p>
+      </section>
+
+      <!-- 文件互传页：上方推送（电脑→手机），下方拉取（手机→电脑） -->
+      <section id="panel-filetransfer" class="tab-panel hidden">
+        <div id="ft-banner" class="banner info hidden" role="status"></div>
+
+        <section class="card ft-card">
+          <div class="card-head">
+            <div class="card-head-text">
+              <div class="card-head-title-row">
+                <h2>推送到手机</h2>
+                <span class="ft-direction">电脑 → 手机</span>
+              </div>
+              <p class="hint">选择电脑上的文件或目录（支持拖入），推送到手机共享存储。同名文件会直接覆盖。</p>
+            </div>
+          </div>
+
+          <div id="ft-push-drop" class="ft-drop" data-file-drop-target="ft-push-drop" tabindex="0" role="button" aria-label="拖拽或选择要推送到手机的文件或目录">
+            <div class="ft-drop-title">把文件或文件夹拖到这里</div>
+            <div class="ft-drop-sub">也可以点击下方按钮选择，支持一次添加多个文件和目录</div>
+          </div>
+          <div class="ft-actions">
+            <button id="ft-push-pick-files" class="btn ghost small" type="button">选择文件…</button>
+            <button id="ft-push-pick-folder" class="btn ghost small" type="button">选择文件夹…</button>
+            <button id="ft-push-clear" class="btn ghost small" type="button">清空列表</button>
+          </div>
+          <div id="ft-push-list" class="ft-path-list" aria-live="polite"></div>
+
+          <div class="ft-field">
+            <div class="ft-field-label">手机接收目录</div>
+            <div class="ft-quick-row">
+              <button type="button" class="btn chip ft-quick" data-ft-quick="/sdcard/Download">Download</button>
+              <button type="button" class="btn chip ft-quick" data-ft-quick="/sdcard/Pictures">Pictures</button>
+              <button type="button" class="btn chip ft-quick" data-ft-quick="/sdcard/Movies">Movies</button>
+              <button id="ft-push-browse" class="btn ghost small" type="button">浏览手机目录…</button>
+            </div>
+            <div class="ft-path-display"><span class="ft-path-label">目标</span><code id="ft-push-remote-dir">/sdcard/Download</code></div>
+          </div>
+
+          <div class="ft-warning">同名文件会直接覆盖且无法撤销；推送后不会自动扫描媒体库，图片和视频不保证自动出现在相册时间线。</div>
+          <div class="ft-start-row">
+            <button id="ft-push-start" class="btn primary" type="button">开始推送</button>
+          </div>
+        </section>
+
+        <section class="card ft-card">
+          <div class="card-head">
+            <div class="card-head-text">
+              <div class="card-head-title-row">
+                <h2>从手机拉取</h2>
+                <span class="ft-direction">手机 → 电脑</span>
+              </div>
+              <p class="hint">选择手机上的文件或目录，拉取到电脑存放目录；保留手机文件修改时间。</p>
+            </div>
+          </div>
+
+          <div class="ft-field">
+            <div class="ft-field-label">手机文件或目录</div>
+            <div class="ft-actions">
+              <button id="ft-pull-pick-phone" class="btn ghost small" type="button">浏览手机目录…</button>
+              <button id="ft-pull-clear" class="btn ghost small" type="button">清空列表</button>
+            </div>
+            <div id="ft-pull-list" class="ft-path-list" aria-live="polite"></div>
+          </div>
+
+          <div class="ft-field">
+            <div class="ft-field-label">电脑存放目录</div>
+            <div class="ft-local-row">
+              <code id="ft-pull-local-dir" class="ft-local-path"></code>
+              <button id="ft-pull-pick-folder" class="btn ghost small" type="button">更改…</button>
+            </div>
+          </div>
+
+          <div class="ft-warning">电脑上的同名文件会直接覆盖且无法撤销。</div>
+          <div class="ft-start-row">
+            <button id="ft-pull-start" class="btn primary" type="button">开始拉取</button>
+          </div>
+        </section>
+
+        <section id="ft-task-card" class="card ft-task-card">
+          <div class="card-head">
+            <div class="card-head-text">
+              <h2>传输进度</h2>
+            </div>
+            <span id="ft-task-badge" class="ft-task-badge idle">空闲</span>
+          </div>
+          <div id="ft-task-empty" class="ft-task-empty">当前没有传输任务。同一时间只允许进行一个传输任务（推送或拉取）。</div>
+          <div id="ft-task-body" class="hidden">
+            <div class="ft-task-line"><span id="ft-task-kind"></span><span id="ft-task-status"></span></div>
+            <div id="ft-progress" class="ft-progress"><div id="ft-progress-fill" class="ft-progress-fill"></div></div>
+            <div class="ft-task-meta"><span id="ft-task-current"></span><span id="ft-task-percent"></span></div>
+            <div class="ft-task-meta secondary"><span id="ft-task-bytes"></span><span id="ft-task-speed"></span><span id="ft-task-elapsed"></span></div>
+            <div id="ft-task-summary" class="ft-task-summary hidden"></div>
+            <div id="ft-task-error" class="ft-task-error hidden"></div>
+            <div class="ft-actions"><button id="ft-cancel" class="btn danger small" type="button">取消传输</button></div>
+          </div>
+          <p class="hint ft-task-hint">关闭设置窗口后传输在后台继续，重新打开设置页可查看进度与结果。实际速度受 USB / Wi‑Fi、手机存储与 ADB 实现影响，完成时会显示 adb 汇报的速度。</p>
+        </section>
+
+        <p class="footnote">传输按需启动 scrcpy 目录内的 adb.exe，空闲时后台不保留传输进程；默认不压缩并保留时间戳，已开启 ADB burst 模式。</p>
       </section>
 
       <!-- 日志页：首次切换到本页才加载并开始轮询 -->
@@ -235,6 +336,30 @@
       <div class="confirm-actions">
         <button id="delete-cancel" class="btn ghost" type="button">取消</button>
         <button id="delete-confirm" class="btn danger-solid" type="button">删除设备</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="phone-dir-backdrop" class="modal-backdrop hidden">
+    <div id="phone-dir-dialog" class="phone-dir-modal" role="dialog" aria-modal="true" aria-labelledby="phone-dir-title">
+      <div class="phone-dir-head">
+        <div>
+          <h2 id="phone-dir-title">选择手机目录</h2>
+          <p id="phone-dir-hint" class="hint"></p>
+        </div>
+        <button id="phone-dir-close" class="btn ghost small" type="button">关闭</button>
+      </div>
+      <div class="phone-dir-toolbar">
+        <button id="phone-dir-up" class="btn ghost small" type="button">上一级</button>
+        <code id="phone-dir-path" class="phone-dir-path">/sdcard</code>
+        <button id="phone-dir-refresh" class="btn ghost small" type="button">刷新</button>
+      </div>
+      <div id="phone-dir-list" class="phone-dir-list" role="listbox" aria-multiselectable="true"></div>
+      <div id="phone-dir-error" class="form-error hidden"></div>
+      <div class="phone-dir-actions">
+        <button id="phone-dir-cancel" class="btn ghost" type="button">取消</button>
+        <button id="phone-dir-current" class="btn ghost hidden" type="button">拉取当前文件夹</button>
+        <button id="phone-dir-confirm" class="btn primary" type="button">确定</button>
       </div>
     </div>
   </div>

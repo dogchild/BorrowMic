@@ -4,20 +4,21 @@
 
 ## 项目定位
 
-BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的本地工具：
+BorrowMic（借麦）是把 Android 11+ 手机当作 Windows 电脑麦克风的本地工具，并支持电脑端发起的剪贴板同步与文件互传：
 
 - 手机端不安装 App、不使用浏览器或扫码页面；通过 `scrcpy\` 中的 scrcpy 便携版（含 `adb.exe`、`scrcpy-server`）临时启动服务端，以 shell 身份调用 Android `AudioRecord` 采集音频。
-- 电脑端是两个 Windows x64 图形子系统程序（`CGO_ENABLED=0`，无看门狗）：`BorrowMic.exe` 是纯 Go 无窗口常驻后台（采音/剪贴板与系统托盘合一，不 import Wails）；`BorrowMicUI.exe` 是按需启动的 Wails v3 + WebView2 多 Tab 设置页，关闭窗口即退出并释放 WebView2；启动时必须先通过后台日志桥确认 `BorrowMic.exe` 正在运行，后台未运行直接以退出码 1 退出。两者必须同目录。
-- 无参数运行 `BorrowMic.exe` 进入桌面模式：单实例互斥量 `Local\BorrowMicTray`（已有实例时打开设置页并退出，`-Tray` 时只退出），默认打开设置页；`StartInTray=true` 或 `-Tray` 时只驻留托盘。关闭设置页后后台继续运行；桌面模式唯一正常退出方式是托盘右键“退出”（先 `WM_CLOSE` 设置窗口，再取消后台会话、恢复默认录音、关闭 ADB server/Job、释放会话锁并删除日志桥文件）。正常退出不调用 `adb disconnect`，由专用 ADB server 关闭自然断开无线连接。
+- 电脑端是两个 Windows x64 图形子系统程序（`CGO_ENABLED=0`，无看门狗）：`BorrowMic.exe` 是纯 Go 无窗口常驻后台（采音/剪贴板/文件互传与系统托盘合一，不 import Wails）；`BorrowMicUI.exe` 是按需启动的 Wails v3 + WebView2 多 Tab 设置页，关闭窗口即退出并释放 WebView2；启动时必须先通过后台日志桥确认 `BorrowMic.exe` 正在运行，后台未运行直接以退出码 1 退出。两者必须同目录。
+- 无参数运行 `BorrowMic.exe` 进入桌面模式：单实例互斥量 `Local\BorrowMicTray`（已有实例时打开设置页并退出，`-Tray` 时只退出），默认打开设置页；`StartInTray=true` 或 `-Tray` 时只驻留托盘。关闭设置页后后台继续运行（进行中的文件传输继续）；桌面模式唯一正常退出方式是托盘右键“退出”（先 `WM_CLOSE` 设置窗口，再取消后台会话与文件传输、恢复默认录音、关闭 ADB server/Job、释放会话锁并删除日志桥文件）。正常退出不调用 `adb disconnect`，由专用 ADB server 关闭自然断开无线连接。
 - `-Tray` 强制桌面模式且不显示设置页，不能与其他模式参数同时使用。其余显式运行参数（`-Mode`/`-Serial`/`-Address`/`-Source`/`-Codec`/`-BitRate`/`-BufferMs`/`-WaitSec`/`-ReconnectSec`/`-Pair`/`-Probe`/`-Status`/`-RestoreAudio`/`-Clipboard`/`-NoClipboard`/`-ScreenOff`/`-KeepAwake`/`-NoSwitchDefault`/`-Help`）保留命令行控制台行为，不拉起设置页；`-PauseOnError` 不改变模式。模式判定以 `internal/cli/options.go` 的 `IsDesktop` 为准。
-- 桌面模式采用“统一设备会话层 + 功能控制器”编排：`desktopSessionManager` 负责命令循环、快照与期望开关；`device_session.go` 负责连接、落档、SDK 校验、`WaitDeviceReconnect` 与手动断开清理，不引用具体功能；`feature_runtime.go` 为 `mic`/`clipboard` 维护期望/绑定状态与设备代次，同一功能新代次等旧代次清理完再启动，不同功能互不等待；`feature_mic.go`/`feature_clipboard.go` 是独立 worker。设备 `ready` 后统一绑定并递增设备代次，旧代次事件丢弃；任一功能 `DeviceLost` 只触发一次统一重连（立即解绑全部功能）；单功能 `Fatal` 只标记该功能不可用，没有任何可运行功能时会话才回到 `idle`。热开启缺少 scrcpy/虚拟声卡/scrcpy-server 只拒绝该次热更新，不影响当前运行功能。状态为 `idle`/`connecting`/`running`/`reconnecting`/`disconnected`，经 `internal/uibridge` 暴露。
-- 手动「断开所有」/切换目标先有界等待功能清理（最多 5 秒），再执行无参数 `adb disconnect`、停止旧 scrcpy/剪贴板并恢复默认录音；本次运行抑制自动重连（仅内存，不持久化）。USB 不受 `adb disconnect` 影响，USB 会话停止后仍显示在 ADB 列表但不再采音。会话自然失败且已有目标、或手动切换/断开清理时调用 `adb disconnect`；正常托盘退出不调用。`-Clipboard` 纯命令行分支不参与桌面编排。
-- 设置页多 Tab：
+- 桌面模式采用“统一设备会话层 + 功能控制器”编排：`desktopSessionManager` 负责命令循环、快照与期望开关；`device_session.go` 负责连接、落档、SDK 校验、`WaitDeviceReconnect` 与手动断开清理，不引用具体功能；`feature_runtime.go` 为 `mic`/`clipboard`/`file` 维护期望/绑定状态与设备代次，同一功能新代次等旧代次清理完再启动，不同功能互不等待；`feature_mic.go`/`feature_clipboard.go` 是独立 worker，`feature_file.go` 的 `fileTransferWorker` 只阻塞等取消（只为维持设备会话/统一重连），文件传输本身由 `desktopSessionManager.transfer`（`filetransfer.Manager`）在收到请求时按需执行，空闲时不跑任何子进程。设备 `ready` 后统一绑定并递增设备代次，旧代次事件丢弃；任一功能 `DeviceLost` 只触发一次统一重连（立即解绑全部功能）；单功能 `Fatal` 只标记该功能不可用，没有任何可运行功能时会话才回到 `idle`。热开启缺少 scrcpy/虚拟声卡/scrcpy-server 只拒绝该次热更新，不影响当前运行功能。状态为 `idle`/`connecting`/`running`/`reconnecting`/`disconnected`，经 `internal/uibridge` 暴露。
+- 手动「断开所有」/切换目标先有界等待功能清理（最多 5 秒），再执行无参数 `adb disconnect`、停止旧 scrcpy/剪贴板/进行中的文件传输并恢复默认录音；本次运行抑制自动重连（仅内存，不持久化）。USB 不受 `adb disconnect` 影响，USB 会话停止后仍显示在 ADB 列表但不再采音。会话自然失败且已有目标、或手动切换/断开清理时调用 `adb disconnect`；正常托盘退出不调用。`-Clipboard` 纯命令行分支不参与桌面编排。
+- 设置页多 Tab（连接 / 功能 / 文件互传 / 日志）：
   - 「连接」：`config.PairedDevices` 已保存无线手机在打开时先由 `GetSavedState` 只读本地配置立即渲染，仅当前后台会话使用的那台标“在线/使用中”，其余默认离线；后台存活时 `GetState` 再实时查询 USB 设备并追加（USB 缓存 getprop，不落盘、不提供删除，拔出即消失）；未存档的在线无线不得混入。旧版只有 `LastWirelessAddress/LastSerial` 的记录由 `adb.EnsureLegacyWirelessSaved` 迁移。任何无线连接成功（自动/手动/配对/重连）先经 `saveConnectedDevice`/`adb.RecordWirelessConnection` 落档，再检查 SDK/虚拟声卡；USB 不保存。顶部有会话状态与全局「断开所有」；无线行提供「连接」「设为默认」「删除」，USB 行只有「连接」，不提供行内断开；活跃/连接中/重连中的设备禁止重复连接和删除。点击「连接」是一键切换：停止当前会话、无参数 `adb disconnect`、只连接目标（无线只查这一条存档记录，身份校验失败时清理不匹配候选；USB 只按当前在线设备校验序列号）。连接页只在连接 Tab 可见且窗口前台（`document.hasFocus()` 且未隐藏）时每 1.5 秒静默刷新，切走/失焦/隐藏即停；状态/设备 JSON 无变化跳过 DOM 重绘（设备列表另有独立 JSON 键跳过重建）。
-  - 「功能」：`MicEnabled` 默认 `true`、`ClipboardSync` 默认 `true`、`StartInTray` 默认 `false`；文件互传仅置灰“即将推出”不写配置。使用本地草稿 + 「保存」统一调用 `SaveFeatures` 落盘并热应用（`StartInTray` 下次启动生效）；勾选不写配置，刷新状态不得覆盖未保存草稿。
+  - 「功能」：`MicEnabled` 默认 `true`、`ClipboardSync` 默认 `true`、`FileTransfer` 默认 `false`、`StartInTray` 默认 `false`；使用本地草稿 + 「保存」统一调用四参 `SaveFeatures(micEnabled, clipboardSync, fileTransfer, startInTray)` 落盘并热应用（`StartInTray` 下次启动生效）；勾选不写配置，刷新状态不得覆盖未保存草稿。
+  - 「文件互传」：上方「推送到手机」、下方「从手机拉取」与独立「传输进度」卡片。仅当后台存活且 `fileTransfer && appliedFileTransfer && session.state=="running"` 时才允许浏览手机目录和开始传输；默认手机目标 `/sdcard/Download`，提供 `Download`/`Pictures`/`Movies` 三个快捷目录（不做 DCIM 快捷项但可浏览），可打开手机目录模态逐级选择；拉取电脑存放目录默认 Windows 下载目录（`GetDefaultDownloadDir`），可选其他目录。推送区支持点击/拖入（Wails `EnableFileDrop` + `transfer:files-dropped` 事件），仅电脑端发起；不自动媒体扫描、不提示改目录、不自动归档。运行中禁用两个开始按钮，显示进度/速度/耗时并可取消。
   - 「日志」：后台从启动起写入内存环形缓冲（最近 2000 行），仅切到日志 Tab 时调用 `GetLogs(since)` 全量补齐并每 1.5 秒增量拉取，切走/隐藏/关闭即停；日志文本只能用 `textContent`，不得用 `innerHTML`。
-- 两项功能都关闭时启动，后台仍驻留托盘，不抢会话锁/不起 ADB server，直到保存开启至少一项才延迟初始化并自动连接；运行中热关闭全部功能会停止会话并恢复默认录音，但不自动执行用户式 `adb disconnect`。此时前端禁用所有设备行「连接」（含 USB），后端 `RequestConnect` 仍拒绝，`RequestDisconnect` 允许并由「断开所有」清理残留无线；启动全关且从未初始化专用 ADB server 时，若没有现成 15037 server 则跳过 `adb disconnect`，避免临时拉起无人纳管的 server。
-- 后台日志经 `internal/uibridge` 提供：环形缓冲 + 仅监听 `127.0.0.1` 随机端口和随机 token 的 HTTP（`/api/ping`、`/api/logs?since=` 及 `/api/session`、`/api/connect`、`/api/disconnect`、`/api/features` 控制端点），发现文件 `bin\ui-bridge.json` 带随机 `instance`，后台重启后前端据此重置游标并全量拉取；`console.NewLogOnly` 不写控制台，仅转发日志行。
+- 所有功能（`MicEnabled`/`ClipboardSync`/`FileTransfer`）都关闭时启动，后台仍驻留托盘，不抢会话锁/不起 ADB server，直到保存开启至少一项才延迟初始化并自动连接；运行中热关闭全部功能会停止会话并恢复默认录音，但不自动执行用户式 `adb disconnect`。此时前端禁用所有设备行「连接」（含 USB），后端 `RequestConnect` 仍拒绝，`RequestDisconnect` 允许并由「断开所有」清理残留无线；启动全关且从未初始化专用 ADB server 时，若没有现成 15037 server 则跳过 `adb disconnect`，避免临时拉起无人纳管的 server。
+- 后台日志经 `internal/uibridge` 提供：环形缓冲 + 仅监听 `127.0.0.1` 随机端口和随机 token 的 HTTP（`/api/ping`、`/api/logs?since=` 及 `/api/session`、`/api/connect`、`/api/disconnect`、`/api/features`、`/api/transfer`、`/api/transfer/start`、`/api/transfer/cancel` 控制端点），发现文件 `bin\ui-bridge.json` 带随机 `instance`，后台重启后前端据此重置游标并全量拉取；`console.NewLogOnly` 不写控制台，仅转发日志行。
 - 设置页窗口状态（正常尺寸、位置与最大化标记，DIP 坐标）保存在 `config.json` 的 `WindowPlacement`，仅由 `BorrowMicUI.exe` 在移动/缩放防抖结束、关闭窗口和 `wailsApp.Run()` 返回后通过 `config.Update` 写入；后台与 `-Status` 只读保留该字段。无记录时默认 980×720 居中，恢复时按当前屏幕工作区夹取并就近迁移屏幕，最小 720×500；最大化时保留正常尺寸，最小化不覆盖正常尺寸。
 - 设置页为无边框窗口（`WebviewWindowOptions.Frameless=true`）：顶部紧凑顶栏经 `--wails-draggable: drag` 拖动并用 `dblclick` 切换最大化，窗口控制按钮区标记 `--wails-draggable: no-drag`；最小化/最大化/关闭按钮经 `/wails/runtime.js` 的 `Window` 调用，关闭必须走 `Window.Close()` 以保留 `WindowClosing` 钩子抓取窗口状态，最大化图标通过 `common:WindowMaximise` 等窗口事件同步。不得改回原生标题栏或绕过 `WindowClosing` 直接退出。启动需要恢复最大化时不得使用 `StartState=WindowStateMaximised`（Wails v3.1 会在最大化后再按 `InitialPosition` 调 `setPosition`，把最大化窗口挪到 (X,Y) 导致错位）：改以 `Hidden=true` 按恢复位置创建，由前端在首屏数据 `render()` 后调用 `UIService.NotifyWindowReady` 触发 `Maximise()` → `Show()` → `Arm()`，并保留 2.5 秒超时兜底显示；不得改回在 `WindowRuntimeReady` 或 `WebViewNavigationCompleted` 时立即显示（导航/运行时就绪时首屏数据尚未渲染，会先露出空白背景）。
 - 支持 USB 与局域网无线 ADB；复用本机已有虚拟声卡（优先 `Steam Streaming Microphone`，其次 `VB-CABLE`），不安装驱动；两者都不存在时提示自行安装 VB-CABLE。运行时只临时切换默认录音（Capture），不修改默认播放（Render）；把 `scrcpy.exe` 输出按应用路由到虚拟输出端，退出恢复原默认录音。
@@ -39,11 +40,12 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 | `internal/audio/` | 音频端点发现、默认录音备份/切换/恢复、按应用输出路由、ffmpeg 回环探测 |
 | `internal/winclip/` | Windows 剪贴板纯文本读写与序列号轮询 |
 | `internal/clipbridge/` | 独立剪贴板 scrcpy-server 控制通道、协议编解码与双向同步循环 |
-| `internal/adb/` | 专用 ADB server 生命周期、设备发现、mDNS、配对、无线存档与重连身份校验 |
+| `internal/filetransfer/` | 单任务文件互传管理器：`adb push/pull` 按需子进程、参数构造（`push -Z` / `pull -a -Z`）、进度解析与取消 |
+| `internal/adb/` | 专用 ADB server 生命周期、设备发现、mDNS、配对、无线存档与重连身份校验（`SetEnv` 设置 `ADB_BURST_MODE=1`） |
 | `internal/scrcpy/` | scrcpy 参数、启动、警告过滤、按应用路由轮询与退出码传递 |
 | `internal/session/` | `bin\session.lock` 原子抢锁、失效锁清理与会话识别 |
-| `internal/settings/` | 设置页后端（配置合并更新、已保存手机与在线状态、会话快照/控制转发、异步配对/连接、日志读取、退出清理临时 ADB server），不依赖 Wails |
-| `internal/uibridge/` | 后台日志环形缓冲、本机回环 HTTP 桥（日志/会话控制端点与实例标识）与发现文件读写 |
+| `internal/settings/` | 设置页后端（配置合并更新、已保存手机与在线状态、会话快照/控制转发、异步配对/连接、日志读取、文件传输转发与手机目录浏览、默认下载目录、退出清理临时 ADB server），不依赖 Wails |
+| `internal/uibridge/` | 后台日志环形缓冲、本机回环 HTTP 桥（日志/会话/功能/文件传输控制端点与实例标识）与发现文件读写 |
 | `internal/tray/` | 纯 Go Windows 托盘（隐藏窗口 + `Shell_NotifyIconW`）、单实例互斥量、拉起并优雅关闭设置窗口 |
 | `internal/brandicon/` | 内嵌图标资源（`icon.png`/`tray.png`/`icon.ico`） |
 | `internal/app/` | 无窗口桌面后台、`desktopSessionManager`、设备会话层与功能控制器，`-Clipboard`/`-Pair`/`-Tray`/`-Status`/`-RestoreAudio`/`-Probe` 分支、状态页与清理 |
@@ -59,13 +61,14 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 4. 查找虚拟声卡，备份默认录音、切换 Capture 角色 0/1/2 并轮询校验；失败按约束回滚。
 5. 挂起创建 `scrcpy.exe`，纳入独立 Job 后恢复运行；按应用路由输出；处理断线自动重连。
 6. 剪贴板复用同一 `scrcpy\scrcpy-server` 另起仅控制通道实例（独立设备 jar `/data/local/tmp/borrowmic-clipboard.jar`、独立 `adb reverse` 与独立 Job）：桌面由剪贴板功能控制器按需启停，CLI 用 `clipboardRunner`/`-Clipboard`；断线重连按新设备代次重启。本地错误只影响自身，传输/控制连接/服务端意外退出归为 `DeviceLost` 参与统一重连。
-7. 桌面模式由 `desktopSessionManager` 编排设备层与功能层；退出恢复默认录音并校验，关闭 ADB server Job，释放锁；强关由 Windows 关闭 Job 句柄清理。
+7. 文件互传在后台收到 `StartTransfer` 后按需启动 `adb -s <serial> push -Z ... <remoteDir>/`（先 `adb shell mkdir -p`）或 `adb -s <serial> pull -a -Z ... <localDir>`（先 `os.MkdirAll`），严格单任务；取消/切换/断开会话/关闭开关/退出取消并回收子进程；不执行媒体扫描或归档。
+8. 桌面模式由 `desktopSessionManager` 编排设备层与功能层；退出恢复默认录音并校验，关闭 ADB server Job，释放锁；强关由 Windows 关闭 Job 句柄清理。
 
-桌面启动：`runDesktop` 抢单实例互斥 → 加载配置并迁移旧无线存档 → 构造 `desktopSessionManager` → `uibridge.StartWithControl` 启日志桥并后台运行会话循环 → 主线程运行托盘消息循环（托盘拉起 `BorrowMicUI.exe` 前日志桥已就绪）；`tray.Run(uiPath, cleanup)` 退出时先关闭设置窗口，再取消会话并等待清理（恢复音频、关 Job、释放锁），最后关闭日志桥并删除 `bin\ui-bridge.json`。`runWithConsole` 不自动拉起托盘。
+桌面启动：`runDesktop` 抢单实例互斥 → 加载配置并迁移旧无线存档 → 构造 `desktopSessionManager` → `uibridge.StartWithControl` 启日志桥并后台运行会话循环 → 主线程运行托盘消息循环（托盘拉起 `BorrowMicUI.exe` 前日志桥已就绪）；`tray.Run(uiPath, cleanup)` 退出时先关闭设置窗口，再取消会话与文件传输并等待清理（恢复音频、关 Job、释放锁），最后关闭日志桥并删除 `bin\ui-bridge.json`。`runWithConsole` 不自动拉起托盘。
 
 配置统一走 `config.Update`（命名互斥量 `Local\BorrowMicConfig` + 原子保存），主程序合并 `LastSerial`/`LastMode`/`LastWirelessAddress` 并在无线连接/重连成功时写入 `PairedDevices`（先落档再检查 SDK/虚拟声卡，USB 不保存），设置页只改功能开关、`PairedDevices`/默认地址与 `WindowPlacement`，CLI `-Pair` 只合并配对结果，避免整份覆盖。旧版只有 `LastWirelessAddress/LastSerial` 的记录经 `adb.EnsureLegacyWirelessSaved` 迁移为地址型 `PairedDevices`。
 
-`-Pair`/`-Status`/`-RestoreAudio`/`-Probe`/`-Clipboard` 是独立命令行分支，不启动桌面后台；`-Status` 保持只读并输出 `ClipboardSync`、`MicEnabled` 与 `PairedDevices` 数量；`-Probe` 临时切换默认播放并恢复；`-RestoreAudio` 清理失效锁并恢复音频。
+`-Pair`/`-Status`/`-RestoreAudio`/`-Probe`/`-Clipboard` 是独立命令行分支，不启动桌面后台；`-Status` 保持只读并输出 `ClipboardSync`、`MicEnabled`、`FileTransfer` 与 `PairedDevices` 数量；`-Probe` 临时切换默认播放并恢复；`-RestoreAudio` 清理失效锁并恢复音频。
 
 ## 必须保持的约束
 
@@ -73,7 +76,7 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 - `scrcpy\` 保持上游官方包原样（含 `LICENSE.txt`）；升级整体替换并同步 `scripts/scrcpy.lock.json` 的版本、文件名、URL、SHA-256。
 - 启动脚本只用 CMD + `%~dp0` 相对路径，不引入绝对路径 `.lnk`。
 - 虚拟声卡只保留 `Steam Streaming Microphone`（优先）和 `VB-CABLE`（次选），不引入第三方虚拟声卡；都不存在时启动、`-Status`、`-Probe` 都提示安装 VB-CABLE。
-- 专用 ADB server 使用 `ANDROID_ADB_SERVER_PORT=15037` 和 `ADB_MDNS_AUTO_CONNECT=0`；只操作 15037，绝不触碰 5037 的其他 server。
+- 专用 ADB server 使用 `ANDROID_ADB_SERVER_PORT=15037`、`ADB_MDNS_AUTO_CONNECT=0` 和 `ADB_BURST_MODE=1`；只操作 15037，绝不触碰 5037 的其他 server。
 - 不引入看门狗或 `targetSerial`；仅手动「断开所有」/切换/会话自然失败清理时调用无参数 `adb disconnect`；正常退出和取消等待不调用；USB 防双采由单活动会话停止旧 scrcpy/剪贴板保证。
 - scrcpy 与 ADB server 各用独立 `KILL_ON_JOB_CLOSE` Job，不共用；scrcpy 必须挂起创建、纳入 Job 后再恢复主线程；纳管失败继续运行但明确告警。
 - 音频只改默认录音（Capture 0/1/2），默认播放始终不改；`bin\audio-state.json` 原子写入，恢复失败保留备份；`SwitchAudioToVirtual` 已写备份后任一步失败必须自动回滚，回滚也失败则保留备份并报错，由调用方/退出清理重试。
@@ -82,17 +85,19 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 - `-Status` 不抢锁、不改音频、不写文件；原本没有 15037 server 且无活动会话时清理查询临时拉起的 server；配置损坏、缺少 scrcpy/adb 或找不到虚拟声卡时退出码 1。
 - 剪贴板不得复用采音实例：控制通道 socket 与 `scrcpy.exe` 一对一；剪贴板实例仅控制通道（`video=false audio=false control=true clipboard_autosync=true`）、独立 jar、独立 reverse 与独立 Job，退出清理 reverse 和设备 jar。
 - 剪贴板只在亮屏解锁时双向可用；不引入手机 App/输入法/无障碍、root 或常亮锁屏方案，不把锁屏描述为可用；锁屏/息屏时不打印误导性的“电脑 → 手机”成功日志（检测失败或字段缺失时默认保留日志）。
-- `config.json` 默认 `ClipboardSync=true`、`MicEnabled=true`、`StartInTray=false`；`-NoClipboard` 属于命令行模式，桌面关闭用设置页或 `ClipboardSync=false`；`-Clipboard` 与主会话共用会话锁。
-- 不把单台测试机设备名、探测数值或日期结论写进公开文档；未真机验证不得写成已验证。`README.md` 不引用 `AGENTS.md`；用户可见行为变化同步更新 `README.md` 和 `Docs/使用说明.md`。`README.md` 面向桌面软件用户，不介绍命令行运行方式或参数（构建命令除外）；命令行参数仅作为排障/维护附录写在《使用说明》中，不定位为对外集成接口。新增用户可见功能时，`README.md` 开头简介和「功能特点」必须同步体现新功能（当前简介需覆盖手机麦克风与剪贴板同步），开头简介不写两个 exe 的分工或 `BorrowMicUI.exe` 是设置页等实现细节。
+- `config.json` 默认 `ClipboardSync=true`、`MicEnabled=true`、`FileTransfer=false`、`StartInTray=false`；`-NoClipboard` 属于命令行模式，桌面关闭用设置页或 `ClipboardSync=false`；`-Clipboard` 与主会话共用会话锁。
+- 文件互传只允许电脑端发起（不引入手机 App/页面），方案 B：空闲时不常驻传输子进程，只在任务开始时在后台按需运行 `adb.exe push/pull`，关闭设置窗口任务继续、重开可恢复；严格单任务（可与采音/剪贴板并行，但同一时间仅一个 push 或 pull），直接覆盖且界面显著提示不可撤销；默认不压缩（显式 `-Z`），`pull` 使用 `-a` 保留时间戳，本机随附 `adb push` 无保留时间戳参数、不额外伪造参数，不使用 `--sync`；默认手机目录 `/sdcard/Download`，快捷目录仅 `Download`/`Pictures`/`Movies`（DCIM 可浏览但不做快捷项），拉取默认 Windows 下载目录；推送后不自动媒体扫描、不提示改目录、不自动归档；浏览目录屏蔽 `/sdcard/Android/data` 与 `/sdcard/Android/obb`，单次列表上限 2000 项；不得越出 `/sdcard` 或允许 `..`/NUL；所有 adb 命令必须有界超时，传输取消须结束子进程并回收。
+- 不把单台测试机设备名、探测数值或日期结论写进公开文档；未真机验证不得写成已验证。`README.md` 不引用 `AGENTS.md`；用户可见行为变化同步更新 `README.md` 和 `Docs/使用说明.md`。`README.md` 面向桌面软件用户，不介绍命令行运行方式或参数（构建命令除外）；命令行参数仅作为排障/维护附录写在《使用说明》中，不定位为对外集成接口。新增用户可见功能时，`README.md` 开头简介和「功能特点」必须同步体现新功能（当前简介需覆盖手机麦克风、剪贴板同步与文件互传），开头简介不写两个 exe 的分工或 `BorrowMicUI.exe` 是设置页等实现细节。
 - 托盘保持纯 Go，不 import Wails/WebView2；两个 exe 都是 GUI 子系统，无参数桌面模式不创建控制台窗口；拉起 `BorrowMicUI.exe` 不得设置 `HideWindow`/`CREATE_NO_WINDOW`（其 `SW_HIDE` 会让 Wails 窗口隐藏启动）。托盘退出先 `WM_CLOSE` 设置窗口，超时再强杀。`tray.Run` 的隐藏窗口创建、消息循环与销毁必须在 `runtime.LockOSThread` 固定的同一 OS 线程执行，否则 goroutine 迁移会导致托盘右键/退出永久无响应。
 - 关闭设置窗口不等于退出后台；不得实现为退出进程。桌面唯一正常退出入口是托盘“退出”；强杀依赖 Job 结束 scrcpy/ADB server，遗留 `bin\audio-state.json` 由下次启动恢复。
-- 设置页依赖后台：`cmd/borrowmic-ui/main.go` 必须在创建 Wails/服务前用后台日志桥 `OpenClient` + `Ping` 检查 `BorrowMic.exe` 是否运行，后台未运行直接退出（退出码 1）；不得恢复“单独运行 `BorrowMicUI.exe` 配对/保存配置”的行为或文档口径。前端“功能全关禁用连接”判定使用后台实际生效的 `appliedMicEnabled`/`appliedClipboardSync`，且禁用状态必须纳入设备列表重绘键，避免仅功能变化时按钮状态不刷新。
+- 设置页依赖后台：`cmd/borrowmic-ui/main.go` 必须在创建 Wails/服务前用后台日志桥 `OpenClient` + `Ping` 检查 `BorrowMic.exe` 是否运行，后台未运行直接退出（退出码 1）；不得恢复“单独运行 `BorrowMicUI.exe` 配对/保存配置”的行为或文档口径。前端“功能全关禁用连接”判定使用后台实际生效的 `appliedMicEnabled`/`appliedClipboardSync`/`appliedFileTransfer`，且禁用状态必须纳入设备列表重绘键，避免仅功能变化时按钮状态不刷新。
 - Wails v3.1 在 Windows 关闭最后一个窗口时直接 `PostQuitMessage`，不触发 `OnShutdown`；`cmd/borrowmic-ui/main.go` 必须在 `wailsApp.Run()` 返回后显式调用幂等 `svc.Shutdown()`，结束临时拉起的 15037 server。
-- 设置页只通过 `cmd/borrowmic-ui/service.go` 的 `UIService` 暴露方法（`GetSavedState`/`GetState`/`SaveFeatures`/`SetFeatures`/`SetStartInTray`/`GetLogs`/`DeleteDevice`/`SetDefaultDevice`/`StartPair`/`ConnectDevice`/`CancelPair`/`ConnectSavedDevice`/`DisconnectAllDevices`/`NotifyWindowReady`，其中 `NotifyWindowReady` 仅用于最大化恢复时通知隐藏窗口显示）；配对进度用事件 `pair:update`，前端从 `/wails/runtime.js` 引入 `Events` 与 `Window`（`Window` 仅用于无边框顶栏的窗口控制与最大化状态同步）。改暴露方法或 JSON 模型后必须运行 `wails3 generate bindings -b -d cmd/borrowmic-ui/web/bindings ./cmd/borrowmic-ui`。文件互传占位不写配置。
+- 设置页只通过 `cmd/borrowmic-ui/service.go` 的 `UIService` 暴露方法（`GetSavedState`/`GetState`/`SaveFeatures`/`SetFeatures`/`SetStartInTray`/`GetLogs`/`DeleteDevice`/`SetDefaultDevice`/`StartPair`/`ConnectDevice`/`CancelPair`/`ConnectSavedDevice`/`DisconnectAllDevices`/`NotifyWindowReady`/`GetTransferState`/`StartPush`/`StartPull`/`CancelTransfer`/`GetDefaultDownloadDir`/`ListPhoneDir`/`PickLocalFiles`/`PickLocalFolder`，其中 `NotifyWindowReady` 仅用于最大化恢复时通知隐藏窗口显示）；配对进度用事件 `pair:update`，文件拖入用 `transfer:files-dropped`（窗口开启 `EnableFileDrop`，`events.Common.WindowFilesDropped` 转发），前端从 `/wails/runtime.js` 引入 `Events` 与 `Window`（`Window` 仅用于无边框顶栏的窗口控制与最大化状态同步）。改暴露方法或 JSON 模型后必须运行 `wails3 generate bindings -b -d cmd/borrowmic-ui/web/bindings ./cmd/borrowmic-ui`。
+- 文件互传 Tab 轮询仅在文件互传 Tab 可见且窗口前台有焦点时进行：每 1.5 秒刷新会话/功能状态，有进行中任务时每 250ms 拉取传输进度，切走/失焦/隐藏即停；手机目录弹窗复用 `.modal-backdrop` 层级（低于 toast）并把 `.app` 设为 `inert`，支持 `Esc`/遮罩关闭与 `Tab` 焦点循环，目录/路径文本只用 `textContent` 渲染；选择列表与传输进度不依赖主界面状态重绘键，需独立刷新。Wails bindings 需随接口变更重新生成。
 - 日志页懒加载：仅切到日志 Tab 时调用 `GetLogs(since)` 并每 1.5 秒增量轮询，切走/隐藏/关闭即停；后台日志从启动起持续写入环形缓冲，首次从 seq 0 全量补齐；日志文本不得用 `innerHTML`。日志页 `#logs-subtitle` 固定为“本标签页打开时每 1.5 秒增量刷新。”，后台失联/重启提示只放 `#logs-status` 或 toast，清空显示用 toast，不得覆盖该说明。
 - 设置页顶栏 `#backend-badge` 正常时隐藏，仅后台失联（`backendAlive=false`）时显示“后台已断开”警示标签；连接页「手机连接」说明收在标题旁 `#connect-help-btn` 点击展开的 `#connect-help-popover`（不靠 hover；再次点击、点击外部、按 `Esc`、切换 Tab 或打开删除弹窗时收起），正文保留“所有功能全部关闭”与“‘断开所有’按钮”措辞。
 - 删除已保存设备的确认必须使用应用内 `#delete-backdrop`/`#delete-dialog` 模态（不得使用 `window.confirm`/`alert` 等 WebView 原生弹窗）：首行型号与序列号、次行连接地址，缺字段时显示“未记录”；默认焦点在「取消」，支持 `Esc`/点击遮罩取消、`Tab` 焦点循环、删除请求期间禁用按钮，成功后关闭并 toast，失败保留弹窗提示；弹窗期间 `.app` 设为 `inert`，层级在 toast 之下（`.toast` z-index 99 > 遮罩 98）。
-- `settings.GetSavedState` 只读本地配置/存档/配对状态与后台会话快照，不执行 ADB/getprop 不阻塞；无线首屏默认离线，仅按会话快照把当前活跃/连接中的无线标在线并标活跃。连接/删除通过日志桥入队，以后台会话快照为准；删除活跃/连接中/重连中的无线必须拒绝。`settings.GetState` 只在后台存活时调用 `adb.GetDevices` 复用 15037 server，后台未运行不得自行拉起 server；已保存无线在线只按后台会话快照，不逐个查询无线或对其 getprop；USB 仍实时查询，getprop 按序列号缓存且只读当前在线首次出现的 USB。连接页与日志页轮询仅在对应 Tab 可见且窗口前台有焦点时进行。
+- `settings.GetSavedState` 只读本地配置/存档/配对状态与后台会话快照，不执行 ADB/getprop 不阻塞；无线首屏默认离线，仅按会话快照把当前活跃/连接中的无线标在线并标活跃。连接/删除通过日志桥入队，以后台会话快照为准；删除活跃/连接中/重连中的无线必须拒绝。`settings.GetState` 只在后台存活时调用 `adb.GetDevices` 复用 15037 server，后台未运行不得自行拉起 server；已保存无线在线只按后台会话快照，不逐个查询无线或对其 getprop；USB 仍实时查询，getprop 按序列号缓存且只读当前在线首次出现的 USB。连接页、文件互传页与日志页轮询仅在对应 Tab 可见且窗口前台有焦点时进行。
 - 手动「连接」无线只查目标那一条已保存记录（或其 mDNS 候选），不得遍历 `PairedDevices`；保存地址优先，但 `connect` 限时 2 秒、`getprop` 限时 1.5 秒；旧地址返回 `already connected` 或 transport 半开/身份不匹配时在有界时间内清理并标记该地址本次不再重试，再继续 mDNS 新端口，不能饿死 mDNS。含硬件序列号的存档必须通过 `getprop` 序列号匹配，只有旧式仅地址/地址型 ID 记录才允许地址或型号兼容匹配。USB 目标必须在当前在线 USB 中按序列号经 `getprop` 校验。手动断开/切换只在本次后台进程内抑制自动重连，不写配置；`disconnected` 状态下热更新功能开关也不得自动重连，直到手动点击某台设备的「连接」。
 
 ## 常见坑
@@ -107,7 +112,8 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 - **重连校验**：锁屏/解锁时部分厂商重启 adbd，端口和序列号形式可能变化；必须用 `getprop` 的 `ro.serialno`（缺失回退 `ro.boot.serialno`，再不行比较型号）确认同一台手机并复检 SDK ≥30。`WaitDeviceReconnect` 只锁定断开前的设备，绝不遍历 `PairedDevices`；无线立即并每 2 秒执行 `adb mdns services`（优先同 IP、允许其他 IP，每轮最多 4 个候选），保存的旧 `IP:旧端口` 仅在 mDNS 5 秒后且本轮无可验收候选时每 8 秒兜底（connect 2 秒）；不前置探测旧 transport；所有候选（含旧地址 `already connected`）只在 connect 后对候选地址执行 1.5 秒实时 `getprop`（`SDK>0` 且身份匹配）验收，通过后才写回 `LastWirelessAddress` 并返回 `DeviceInfo`。连续 6 秒没有候选通过完整验收且剩余时间足够约 5 秒限时重启时，经应用层回调重启专用 15037 server 清空陈旧缓存，重启后清空本地候选节流并立即重新发现，但不延长 deadline、不重置旧地址节流；新 server 同步更新 `bin\adb-server.json` 并纳入同一退出清理 Job。USB 不参与重启/IP/mDNS，只查原序列号是否重现并按 1 秒节流 `getprop`。
 - **桌面会话编排**：功能控制器以 desired/bound、`stateEpoch`、`deviceGen` 串行重启同一功能（旧代次清理完再启动），不同功能互不依赖；`SetDesired`/`UnbindAll` 不阻塞命令循环；`ready` 递增 `deviceGen` 并统一 `BindAll`，事件带代次并由 manager 丢弃旧代次；`DeviceLost` 先解绑全部再统一重连；`Fatal` 只停该功能。`UpdateFeatures` 只更新协议映射后的期望开关并立即回复，不重启设备会话，不按功能组合枚举场景。`runDeviceJob` 的 disconnect/手动切换/自然失败清理先 `WaitAllCleanup(5s)` 再 `adb disconnect`。重连中的 `serverGuard.restart` 只重启专用 15037 server 并重新纳管 PID，不绕过 marker/Job。`ConnectSavedWireless` 失败/超时需清理残留不匹配 transport；配对面板 `ConnectDevice(address)` 只负责连接并保存，要采音仍需在已保存行点击「连接」。
 - **剪贴板锁屏与协议**：Android 10+ 只有前台焦点应用或默认输入法能读剪贴板，锁屏/息屏时 shell 身份的 scrcpy-server 无法读写，电脑→手机发送成功也可能无法粘贴；限定亮屏解锁可用，并通过 `dumpsys power`/`dumpsys window` 抑制锁屏误报日志。`internal/clipbridge` 按 scrcpy v5.1 控制协议编解码 `SET_CLIPBOARD`/`TYPE_CLIPBOARD`/`GET_CLIPBOARD`，文本上限约 256 KB 按 UTF-8 边界截断；`GET_CLIPBOARD` 仅用于 `clipboard_autosync=false` 的 live 辅助实例；退出/重连清理 reverse 与设备 jar；清理 adb 命令必须有界超时；`clipbridge/server.go` 的启动 `push`/`reverse` 使用 5 秒单步超时 `adb.RunContext` 并响应 ctx；`IsDeviceLost` 区分传输/连接错误与本地错误。
-- **测试后清理**：真实音频、`-Probe`、强关测试后必须恢复测试前原默认音频，并确认无残留 `scrcpy.exe`、`BorrowMic.exe`、`BorrowMicUI.exe`、15037 `adb.exe fork-server`、`bin\audio-state.json`、`bin\session.lock`、`bin\ui-bridge.json`；真机剪贴板测试后确认无残留剪贴板实例、临时 `adb reverse` 和 `borrowmic-clip*.jar`；残留失效 `bin\adb-server.json` 属正常。
+- **文件互传**：`internal/filetransfer.Manager` 严格单任务，`Start` 拒绝运行中任务；取消通过取消 context 结束 adb 子进程并用 `WaitDelay` 回收，不能把 `defer cancel()` 造成的正常返回误判为取消。push 进度按 adb 输出逐行/`\r` 解析并汇总本地总字节；`pull -a` 保留时间戳，本机 `adb push` 无 `-a` 参数，`--sync` 仅推送时间戳不同文件不可用于覆盖式互传；`-z` 压缩与 `-Z` 关闭压缩互斥，固定显式 `-Z`。后台任务状态只由后台进程保存，设置页仅轮询/转发；关闭开关、切换/断开会话、托盘退出都需取消并等待任务清理，避免遗留 `adb.exe` 子进程。
+- **测试后清理**：真实音频、`-Probe`、强关测试后必须恢复测试前原默认音频，并确认无残留 `scrcpy.exe`、`BorrowMic.exe`、`BorrowMicUI.exe`、15037 `adb.exe fork-server`、`bin\audio-state.json`、`bin\session.lock`、`bin\ui-bridge.json`；真机剪贴板测试后确认无残留剪贴板实例、临时 `adb reverse` 和 `borrowmic-clip*.jar`；文件互传测试后确认无残留 `adb.exe push/pull` 子进程与临时目录，真机测试不得写入未验证结论；残留失效 `bin\adb-server.json` 属正常。
 
 ## 常用命令
 
@@ -117,7 +123,7 @@ Go 1.27.5，模块 `borrowmic`。后台仅依赖标准库 + `golang.org/x/sys`�
 .\build.ps1                          # 构建 BorrowMic.exe 与 BorrowMicUI.exe
 gofmt -l .
 go vet ./...
-go test -count=1 ./...               # 单元与 Mock 端到端
+go test -count=1 -timeout 400s ./...   # 单元与 Mock 端到端（internal/app 完整套件耗时可能超过 3 分钟）
 wails3 generate bindings -b -d cmd/borrowmic-ui/web/bindings ./cmd/borrowmic-ui   # 仅修改设置页服务接口后需要
 .\BorrowMic.exe --version
 .\BorrowMic.exe -Status
@@ -134,9 +140,10 @@ $env:BORROWMIC_LIVE_CLIPBOARD_TEST = '1'; $env:BORROWMIC_LIVE_ROOT = '<worktree�
 # Windows 剪贴板读写 live 测试
 $env:BORROWMIC_LIVE_CLIPBOARD_TEST = '1'; go test -count=1 ./internal/winclip -run TestClipboardRoundTripLive -v; Remove-Item Env:BORROWMIC_LIVE_CLIPBOARD_TEST
 
-# 手动排查 ADB 时必须同时设置两个环境变量，结束后关闭临时 server
+# 手动排查 ADB 时必须同时设置三个环境变量，结束后关闭临时 server
 $env:ANDROID_ADB_SERVER_PORT = '15037'
 $env:ADB_MDNS_AUTO_CONNECT = '0'
+$env:ADB_BURST_MODE = '1'
 .\scrcpy\adb.exe devices -l
 .\scrcpy\adb.exe kill-server
 ```
@@ -156,7 +163,8 @@ $env:ADB_MDNS_AUTO_CONNECT = '0'
 - 改 ADB server/Job/子进程清理：除 Mock 集成测试外再运行真实 ADB live 测试；能连真机时验证正常退出与强关后无残留进程。
 - 改设备/状态逻辑：运行 `.\BorrowMic.exe -Status`，确认无误写、默认音频正常且退出后无临时 15037 server。
 - 改剪贴板逻辑：至少运行 `internal/winclip` 与 `internal/clipbridge` 单元测试及主流程/`-Clipboard` 的 Mock 集成测试；能连真机时在亮屏解锁状态运行 `TestLiveClipboardSync`，并验证 ADB 重连后剪贴板实例随新序列号重启；锁屏/息屏只能验证不打印误导日志，不得声称支持锁屏同步。
-- 改桌面模式/设置页时验证：后台未运行时直接启动 `BorrowMicUI.exe` 应直接退出（退出码 1）；无参数启动 `BorrowMic.exe` 无控制台窗口且默认打开设置页；关闭设置窗口后 `BorrowMicUI.exe` 与 WebView2 子进程退出、`BorrowMic.exe` 与采音/剪贴板继续运行；再次运行 `BorrowMic.exe` 通过单实例打开设置页；托盘“退出”（可用 `WM_COMMAND`/`cmdExit` 或真实菜单）后所有进程与 `bin\ui-bridge.json`、`bin\audio-state.json`、`bin\session.lock` 清理干净且默认录音恢复；强杀 `BorrowMic.exe` 后 scrcpy 与 Job 内 ADB server 结束、下次启动自动恢复音频备份。
+- 改文件互传逻辑：至少运行 `internal/filetransfer`（fake adb 覆盖 push/pull 参数、进度、失败、取消与单任务拒绝）、`internal/settings` 与 `internal/uibridge` 测试，以及 `cmd/borrowmic-ui` 测试；能连真机时验证真实推送/拉取、覆盖提示、取消、关闭设置窗口后继续与重开恢复、推送时间戳（`stat`）以及 `ADB_BURST_MODE=1`/关闭时的传输速度对比；无真机时不得声称真机互传、时间戳或 burst 性能已验证。
+- 改桌面模式/设置页时验证：后台未运行时直接启动 `BorrowMicUI.exe` 应直接退出（退出码 1）；无参数启动 `BorrowMic.exe` 无控制台窗口且默认打开设置页；关闭设置窗口后 `BorrowMicUI.exe` 与 WebView2 子进程退出、`BorrowMic.exe` 与采音/剪贴板/进行中的文件传输继续运行；再次运行 `BorrowMic.exe` 通过单实例打开设置页；托盘“退出”（可用 `WM_COMMAND`/`cmdExit` 或真实菜单）后所有进程与 `bin\ui-bridge.json`、`bin\audio-state.json`、`bin\session.lock` 清理干净且默认录音恢复；强杀 `BorrowMic.exe` 后 scrcpy 与 Job 内 ADB server 结束、下次启动自动恢复音频备份。
 - 只有真机实测后才能声称对应真机场景通过；测试结果按“验收记录（仅维护者本地）”更新。
 - 仓库为独立 Git 仓库，主分支 `main`。按一个完整可验证的改动提交，信息用 `<type>(<scope>): <中文摘要>`；不提交 `BorrowMic.exe`、`BorrowMicUI.exe`、`bin/`、`config.json`、`dist/`、日志或临时文件；`scrcpy/` 是唯一随仓库跟踪的第三方二进制目录。并行副本用 worktree 并完整复制忽略资源，不用 Junction 共享 `scrcpy/` 或 `config.json`。
 - 发布流程：更新 `internal/app/app.go` 的 `Version`（升级 scrcpy 时同步 `scripts/scrcpy.lock.json` 并替换 `scrcpy/`），提交后推送 `v*` 标签；GitHub Actions 在 `windows-latest` 运行测试并用 `scripts/package-release.ps1` 生成上传 Release 资产。

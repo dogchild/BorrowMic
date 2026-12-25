@@ -14,12 +14,23 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as settings$0 from "../../internal/settings/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as uibridge$0 from "../../internal/uibridge/models.js";
 
 /**
  * @returns {$CancellablePromise<void>}
  */
 export function CancelPair() {
     return $Call.ByID(2884358713);
+}
+
+/**
+ * CancelTransfer 取消后台正在进行的文件传输。
+ * @returns {$CancellablePromise<void>}
+ */
+export function CancelTransfer() {
+    return $Call.ByID(2543068942);
 }
 
 /**
@@ -58,6 +69,14 @@ export function DisconnectAllDevices() {
 }
 
 /**
+ * GetDefaultDownloadDir 返回电脑默认下载目录。
+ * @returns {$CancellablePromise<string>}
+ */
+export function GetDefaultDownloadDir() {
+    return $Call.ByID(1784411757);
+}
+
+/**
  * @param {number} since
  * @returns {$CancellablePromise<settings$0.LogsResult | null>}
  */
@@ -86,6 +105,27 @@ export function GetState() {
 }
 
 /**
+ * GetTransferState 返回后台当前/最近一次文件传输任务状态。
+ * @returns {$CancellablePromise<uibridge$0.TransferState>}
+ */
+export function GetTransferState() {
+    return $Call.ByID(4199227627).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType4($result);
+    }));
+}
+
+/**
+ * ListPhoneDir 列出手机共享存储中的目录与文件（只读）。
+ * @param {string} path
+ * @returns {$CancellablePromise<settings$0.PhoneDirListing | null>}
+ */
+export function ListPhoneDir(path) {
+    return $Call.ByID(4216950848, path).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType6($result);
+    }));
+}
+
+/**
  * NotifyWindowReady 由前端在首屏数据渲染完成后调用，通知隐藏创建的窗口可以显示；普通启动时为无操作。
  * @returns {$CancellablePromise<void>}
  */
@@ -94,14 +134,34 @@ export function NotifyWindowReady() {
 }
 
 /**
- * SaveFeatures 保存功能开关与启动方式；后台运行时立即热应用麦克风/剪贴板开关。
+ * PickLocalFiles 打开系统文件选择框（可多选），选择要推送到手机的文件。
+ * @returns {$CancellablePromise<string[]>}
+ */
+export function PickLocalFiles() {
+    return $Call.ByID(994034048).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType7($result);
+    }));
+}
+
+/**
+ * PickLocalFolder 打开系统文件夹选择框，选择要推送到手机的目录或拉取的电脑存放目录。
+ * @param {string} title
+ * @returns {$CancellablePromise<string>}
+ */
+export function PickLocalFolder(title) {
+    return $Call.ByID(2054456685, title);
+}
+
+/**
+ * SaveFeatures 保存功能开关与启动方式；后台运行时立即热应用麦克风/剪贴板/文件互传开关。
  * @param {boolean} micEnabled
  * @param {boolean} clipboardSync
+ * @param {boolean} fileTransfer
  * @param {boolean} startInTray
  * @returns {$CancellablePromise<void>}
  */
-export function SaveFeatures(micEnabled, clipboardSync, startInTray) {
-    return $Call.ByID(2593154177, micEnabled, clipboardSync, startInTray);
+export function SaveFeatures(micEnabled, clipboardSync, fileTransfer, startInTray) {
+    return $Call.ByID(2593154177, micEnabled, clipboardSync, fileTransfer, startInTray);
 }
 
 /**
@@ -138,8 +198,32 @@ export function StartPair(pairAddress, code) {
     return $Call.ByID(2720885381, pairAddress, code);
 }
 
+/**
+ * StartPull 请求后台把手机文件/目录拉取到电脑目录（严格单任务、同名直接覆盖）。
+ * @param {string[]} remotePaths
+ * @param {string} localDir
+ * @returns {$CancellablePromise<void>}
+ */
+export function StartPull(remotePaths, localDir) {
+    return $Call.ByID(406520970, remotePaths, localDir);
+}
+
+/**
+ * StartPush 请求后台把电脑文件/目录推送到手机目录（严格单任务、同名直接覆盖）。
+ * @param {string[]} localPaths
+ * @param {string} remoteDir
+ * @returns {$CancellablePromise<void>}
+ */
+export function StartPush(localPaths, remoteDir) {
+    return $Call.ByID(370847161, localPaths, remoteDir);
+}
+
 // Private type creation functions
 const $$createType0 = settings$0.LogsResult.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
 const $$createType2 = settings$0.State.createFrom;
 const $$createType3 = $Create.Nullable($$createType2);
+const $$createType4 = uibridge$0.TransferState.createFrom;
+const $$createType5 = settings$0.PhoneDirListing.createFrom;
+const $$createType6 = $Create.Nullable($$createType5);
+const $$createType7 = $Create.Array($Create.Any);

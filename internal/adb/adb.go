@@ -83,6 +83,9 @@ var deviceStates = map[string]bool{
 func SetEnv(port int) {
 	_ = os.Setenv("ANDROID_ADB_SERVER_PORT", strconv.Itoa(port))
 	_ = os.Setenv("ADB_MDNS_AUTO_CONNECT", "0")
+	// ADB 36+ 的实验特性：开启 burst 模式减少小包往返开销，提升 push/pull 吞吐。
+	// 该变量由 adb 客户端读取并在拉起 server 时继承，因此必须在启动专用 server 前设置。
+	_ = os.Setenv("ADB_BURST_MODE", "1")
 }
 
 func Run(adbPath string, args ...string) (string, int, error) {

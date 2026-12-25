@@ -174,6 +174,107 @@ export class PairStatus {
 }
 
 /**
+ * PhoneDirEntry 是手机目录浏览器中的一项。
+ */
+export class PhoneDirEntry {
+    /**
+     * Creates a new PhoneDirEntry instance.
+     * @param {Partial<PhoneDirEntry>} [$$source = {}] - The source object to create the PhoneDirEntry.
+     */
+    constructor($$source = {}) {
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("isDir" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["isDir"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PhoneDirEntry instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {PhoneDirEntry}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PhoneDirEntry(/** @type {Partial<PhoneDirEntry>} */($$parsedSource));
+    }
+}
+
+/**
+ * PhoneDirListing 是手机目录浏览结果；Parent 为空表示已在 /sdcard 根目录。
+ */
+export class PhoneDirListing {
+    /**
+     * Creates a new PhoneDirListing instance.
+     * @param {Partial<PhoneDirListing>} [$$source = {}] - The source object to create the PhoneDirListing.
+     */
+    constructor($$source = {}) {
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("parent" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["parent"] = "";
+        }
+        if (!("entries" in $$source)) {
+            /**
+             * @member
+             * @type {PhoneDirEntry[]}
+             */
+            this["entries"] = [];
+        }
+        if (!("truncated" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["truncated"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PhoneDirListing instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {PhoneDirListing}
+     */
+    static createFrom($$source = {}) {
+        const $$createField2_0 = $$createType4;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("entries" in $$parsedSource) {
+            $$parsedSource["entries"] = $$createField2_0($$parsedSource["entries"]);
+        }
+        return new PhoneDirListing(/** @type {Partial<PhoneDirListing>} */($$parsedSource));
+    }
+}
+
+/**
  * SavedDevice 是设置页展示的手机条目：无线条目来自 config.PairedDevices 存档（可在线或离线），
  * 有线条目仅来自当前在线的 USB 设备，不落盘。
  */
@@ -317,6 +418,13 @@ export class State {
              */
             this["clipboardSync"] = false;
         }
+        if (!("fileTransfer" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["fileTransfer"] = false;
+        }
         if (!("startInTray" in $$source)) {
             /**
              * @member
@@ -337,6 +445,13 @@ export class State {
              * @type {boolean}
              */
             this["appliedClipboardSync"] = false;
+        }
+        if (!("appliedFileTransfer" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["appliedFileTransfer"] = false;
         }
         if (!("lanHint" in $$source)) {
             /**
@@ -404,18 +519,18 @@ export class State {
      * @returns {State}
      */
     static createFrom($$source = {}) {
-        const $$createField11_0 = $$createType3;
-        const $$createField12_0 = $$createType5;
-        const $$createField13_0 = $$createType6;
+        const $$createField13_0 = $$createType5;
+        const $$createField14_0 = $$createType7;
+        const $$createField15_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("session" in $$parsedSource) {
-            $$parsedSource["session"] = $$createField11_0($$parsedSource["session"]);
+            $$parsedSource["session"] = $$createField13_0($$parsedSource["session"]);
         }
         if ("devices" in $$parsedSource) {
-            $$parsedSource["devices"] = $$createField12_0($$parsedSource["devices"]);
+            $$parsedSource["devices"] = $$createField14_0($$parsedSource["devices"]);
         }
         if ("pair" in $$parsedSource) {
-            $$parsedSource["pair"] = $$createField13_0($$parsedSource["pair"]);
+            $$parsedSource["pair"] = $$createField15_0($$parsedSource["pair"]);
         }
         return new State(/** @type {Partial<State>} */($$parsedSource));
     }
@@ -425,7 +540,9 @@ export class State {
 const $$createType0 = LogEntry.createFrom;
 const $$createType1 = $Create.Array($$createType0);
 const $$createType2 = $Create.Array($Create.Any);
-const $$createType3 = uibridge$0.SessionState.createFrom;
-const $$createType4 = SavedDevice.createFrom;
-const $$createType5 = $Create.Array($$createType4);
-const $$createType6 = PairStatus.createFrom;
+const $$createType3 = PhoneDirEntry.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = uibridge$0.SessionState.createFrom;
+const $$createType6 = SavedDevice.createFrom;
+const $$createType7 = $Create.Array($$createType6);
+const $$createType8 = PairStatus.createFrom;

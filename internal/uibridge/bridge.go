@@ -41,12 +41,64 @@ type SessionState struct {
 	Message       string `json:"message"`
 	MicEnabled    bool   `json:"micEnabled"`
 	ClipboardSync bool   `json:"clipboardSync"`
+	FileTransfer  bool   `json:"fileTransfer"`
 }
 
 // FeatureRequest 是设置页热更新后台功能开关的参数。
 type FeatureRequest struct {
 	MicEnabled    bool `json:"micEnabled"`
 	ClipboardSync bool `json:"clipboardSync"`
+	FileTransfer  bool `json:"fileTransfer"`
+}
+
+// TransferRequest 是设置页请求后台开始一次文件传输的参数（严格单任务）。
+// push 使用 LocalPaths + RemoteDir；pull 使用 RemotePaths + LocalDir。
+type TransferRequest struct {
+	Kind        string   `json:"kind"` // push | pull
+	LocalPaths  []string `json:"localPaths,omitempty"`
+	RemotePaths []string `json:"remotePaths,omitempty"`
+	RemoteDir   string   `json:"remoteDir,omitempty"`
+	LocalDir    string   `json:"localDir,omitempty"`
+}
+
+// TransferState 是后台当前/最近一次文件传输任务的快照（仅保存在内存中）。
+type TransferState struct {
+	TaskID         int64  `json:"taskId"`
+	Kind           string `json:"kind"`
+	Phase          string `json:"phase"` // idle | running | success | failed | cancelled
+	Serial         string `json:"serial"`
+	CurrentFile    string `json:"currentFile"`
+	CurrentPercent int    `json:"currentPercent"`
+	Percent        int    `json:"percent"`
+	BytesDone      int64  `json:"bytesDone"`
+	BytesTotal     int64  `json:"bytesTotal"`
+	SpeedBps       int64  `json:"speedBps"`
+	ElapsedMs      int64  `json:"elapsedMs"`
+	Summary        string `json:"summary"`
+	Error          string `json:"error"`
+}
+
+// ValidateTransferRequest 只做桥接层的基本字段校验；路径规范化和本地文件检查由后台任务层完成。
+func ValidateTransferRequest(req TransferRequest) error {
+	switch strings.ToLower(strings.TrimSpace(req.Kind)) {
+	case "push":
+		if len(req.LocalPaths) == 0 {
+			return errors.New("请选择要推送的电脑文件或目录")
+		}
+		if strings.TrimSpace(req.RemoteDir) == "" {
+			return errors.New("请选择手机的接收目录")
+		}
+	case "pull":
+		if len(req.RemotePaths) == 0 {
+			return errors.New("请选择要拉取的手机文件或目录")
+		}
+		if strings.TrimSpace(req.LocalDir) == "" {
+			return errors.New("请选择电脑的存放目录")
+		}
+	default:
+		return errors.New("不支持的传输类型")
+	}
+	return nil
 }
 
 // ConnectRequest 是设置页请求后台连接指定设备的参数。
@@ -64,6 +116,9 @@ type Control interface {
 	RequestConnect(req ConnectRequest) error
 	RequestDisconnect() error
 	UpdateFeatures(req FeatureRequest) error
+	TransferState() TransferState
+	StartTransfer(req TransferRequest) error
+	CancelTransfer() error
 }
 
 // ValidateConnectRequest 校验控制请求的基本字段。
@@ -295,6 +350,57 @@ func StartWithControl(path string, hub *Hub, version string, pid int, control Co
 		w.WriteHeader(http.StatusOK)
 		writeJSON(w, map[string]any{"ok": true})
 	}))
+	mux.HandleFunc("/api/transfer", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, currentTransfer(control))
+	}))
+	mux.HandleFunc("/api/transfer/start", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if control == nil {
+			writeError(w, http.StatusServiceUnavailable, "后台控制接口不可用")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+		var req TransferRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "请求格式无效")
+			return
+		}
+		if err := ValidateTransferRequest(req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := control.StartTransfer(req); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]any{"ok": true})
+	}))
+	mux.HandleFunc("/api/transfer/cancel", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if control == nil {
+			writeError(w, http.StatusServiceUnavailable, "后台控制接口不可用")
+			return
+		}
+		if err := control.CancelTransfer(); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]any{"ok": true})
+	}))
 
 	b.server = &http.Server{
 		Handler:           mux,
@@ -369,6 +475,17 @@ func currentSession(control Control) SessionState {
 	st := control.Session()
 	if st.State == "" {
 		st.State = "idle"
+	}
+	return st
+}
+
+func currentTransfer(control Control) TransferState {
+	if control == nil {
+		return TransferState{Phase: "idle"}
+	}
+	st := control.TransferState()
+	if st.Phase == "" {
+		st.Phase = "idle"
 	}
 	return st
 }
@@ -470,6 +587,45 @@ func (c *Client) UpdateFeatures(req FeatureRequest) error {
 		return err
 	}
 	return c.postCommand("/api/features", body)
+}
+
+// TransferState 获取当前/最近一次文件传输任务状态。
+func (c *Client) TransferState() (TransferState, error) {
+	req, err := http.NewRequest(http.MethodGet, c.base+"/api/transfer", nil)
+	if err != nil {
+		return TransferState{}, err
+	}
+	req.Header.Set("X-BorrowMic-Token", c.token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return TransferState{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return TransferState{}, readBridgeError(resp, "获取传输状态")
+	}
+	var st TransferState
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&st); err != nil {
+		return TransferState{}, err
+	}
+	if st.Phase == "" {
+		st.Phase = "idle"
+	}
+	return st, nil
+}
+
+// StartTransfer 请求后台开始一次文件传输任务；同一时间只允许一个任务。
+func (c *Client) StartTransfer(req TransferRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	return c.postCommand("/api/transfer/start", body)
+}
+
+// CancelTransfer 请求后台取消正在进行的文件传输任务。
+func (c *Client) CancelTransfer() error {
+	return c.postCommand("/api/transfer/cancel", nil)
 }
 
 func (c *Client) postCommand(path string, body []byte) error {

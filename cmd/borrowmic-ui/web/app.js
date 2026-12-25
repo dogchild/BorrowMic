@@ -10,6 +10,7 @@ const els = {
   panels: {
     connect: $("panel-connect"),
     features: $("panel-features"),
+    filetransfer: $("panel-filetransfer"),
     logs: $("panel-logs"),
   },
   adbWarning: $("adb-warning"),
@@ -63,6 +64,51 @@ const els = {
   deleteAddress: $("delete-device-address"),
   deleteCancel: $("delete-cancel"),
   deleteConfirm: $("delete-confirm"),
+  ftBanner: $("ft-banner"),
+  ftPushDrop: $("ft-push-drop"),
+  ftPushPickFiles: $("ft-push-pick-files"),
+  ftPushPickFolder: $("ft-push-pick-folder"),
+  ftPushClear: $("ft-push-clear"),
+  ftPushList: $("ft-push-list"),
+  ftQuickButtons: Array.from(document.querySelectorAll(".ft-quick")),
+  ftPushBrowse: $("ft-push-browse"),
+  ftPushRemoteDir: $("ft-push-remote-dir"),
+  ftPushStart: $("ft-push-start"),
+  ftPullPickPhone: $("ft-pull-pick-phone"),
+  ftPullClear: $("ft-pull-clear"),
+  ftPullList: $("ft-pull-list"),
+  ftPullLocalDir: $("ft-pull-local-dir"),
+  ftPullPickFolder: $("ft-pull-pick-folder"),
+  ftPullStart: $("ft-pull-start"),
+  ftTaskCard: $("ft-task-card"),
+  ftTaskBadge: $("ft-task-badge"),
+  ftTaskEmpty: $("ft-task-empty"),
+  ftTaskBody: $("ft-task-body"),
+  ftTaskKind: $("ft-task-kind"),
+  ftTaskStatus: $("ft-task-status"),
+  ftProgress: $("ft-progress"),
+  ftProgressFill: $("ft-progress-fill"),
+  ftTaskCurrent: $("ft-task-current"),
+  ftTaskPercent: $("ft-task-percent"),
+  ftTaskBytes: $("ft-task-bytes"),
+  ftTaskSpeed: $("ft-task-speed"),
+  ftTaskElapsed: $("ft-task-elapsed"),
+  ftTaskSummary: $("ft-task-summary"),
+  ftTaskError: $("ft-task-error"),
+  ftCancel: $("ft-cancel"),
+  phoneDirBackdrop: $("phone-dir-backdrop"),
+  phoneDirDialog: $("phone-dir-dialog"),
+  phoneDirTitle: $("phone-dir-title"),
+  phoneDirHint: $("phone-dir-hint"),
+  phoneDirClose: $("phone-dir-close"),
+  phoneDirUp: $("phone-dir-up"),
+  phoneDirPath: $("phone-dir-path"),
+  phoneDirRefresh: $("phone-dir-refresh"),
+  phoneDirList: $("phone-dir-list"),
+  phoneDirError: $("phone-dir-error"),
+  phoneDirCancel: $("phone-dir-cancel"),
+  phoneDirCurrent: $("phone-dir-current"),
+  phoneDirConfirm: $("phone-dir-confirm"),
 };
 
 const ACTIVE_STATES = ["pairing", "discovering", "connecting"];
@@ -71,6 +117,9 @@ const PHONE_SVG =
 const MAX_LOG_LINES = 800;
 const CONNECT_POLL_MS = 1500;
 const LOG_POLL_MS = 1500;
+const TRANSFER_ACTIVE_POLL_MS = 250;
+const TRANSFER_IDLE_POLL_MS = 1500;
+const FT_DEFAULT_REMOTE_DIR = "/sdcard/Download";
 
 let state = null;
 let pairStatus = { state: "idle", message: "", logs: [] };
@@ -79,8 +128,8 @@ let connectMode = false;
 let featureSaving = false;
 let featureDirty = false;
 let featureError = "";
-let featureDraft = { mic: true, clip: true, tray: false };
-let featureBaseline = { mic: true, clip: true, tray: false };
+let featureDraft = { mic: true, clip: true, file: false, tray: false };
+let featureBaseline = { mic: true, clip: true, file: false, tray: false };
 let connectRequestBusy = false;
 let disconnectBusy = false;
 let toastTimer = 0;
@@ -107,6 +156,20 @@ let stateRefreshPromise = null;
 let lastDevicesKey = "";
 let lastRenderKey = "";
 let windowReadySent = false;
+
+// 文件互传页面状态（仅界面选择，真正任务由后台持有；关闭窗口后任务继续，重开通过轮询恢复）。
+let ftPushPaths = [];
+let ftPushRemoteDir = FT_DEFAULT_REMOTE_DIR;
+let ftPullPaths = [];
+let ftPullLocalDir = "";
+let ftLocalDirInitialized = false;
+let ftRequestBusy = false;
+let transferState = normalizeTransferState(null);
+let transferPollTimer = 0;
+let transferPollInFlight = false;
+let ftStateTimer = 0;
+let phoneDir = null;
+let phoneDirPrevFocus = null;
 
 // 最大化启动时窗口以隐藏方式创建；等首屏数据 render 完成并留出一帧绘制时间后再通知后端显示，
 // 避免窗口先以空背景出现、随后才填充内容。隐藏窗口里 rAF 可能被暂停，用定时器兜底。
@@ -236,10 +299,10 @@ function sessionInUse(s) {
   return ["connecting", "running", "reconnecting"].includes(s.state);
 }
 
-// 后台实际生效的麦克风与剪贴板开关均关闭时，前端禁用所有设备的“连接”按钮。
+// 后台实际生效的麦克风、剪贴板与文件互传开关均关闭时，前端禁用所有设备的“连接”按钮。
 function appliedFeaturesOff(st) {
   if (!st || !st.backendAlive) return false;
-  return !st.appliedMicEnabled && !st.appliedClipboardSync;
+  return !st.appliedMicEnabled && !st.appliedClipboardSync && !st.appliedFileTransfer;
 }
 
 function setBackendBadge(alive) {
@@ -325,6 +388,7 @@ function render() {
   renderSession();
   renderDevices();
   renderPair();
+  renderFileTransfer();
   notifyWindowReady();
 }
 
@@ -332,6 +396,7 @@ function featureValuesOfState(st) {
   return {
     mic: !!(st && st.micEnabled),
     clip: !!(st && st.clipboardSync),
+    file: !!(st && st.fileTransfer),
     tray: !!(st && st.startInTray),
   };
 }
@@ -343,6 +408,7 @@ function syncFeatureDraftFromState() {
   featureDraft = { ...base };
   els.chkMic.checked = base.mic;
   els.chkClip.checked = base.clip;
+  els.chkFile.checked = base.file;
   els.chkTrayOnly.checked = base.tray;
 }
 
@@ -350,19 +416,26 @@ function updateFeatureDirty() {
   featureDirty =
     featureDraft.mic !== featureBaseline.mic ||
     featureDraft.clip !== featureBaseline.clip ||
+    featureDraft.file !== featureBaseline.file ||
     featureDraft.tray !== featureBaseline.tray;
 }
 
-function featureSummary(mic, clip) {
-  return (mic ? "麦克风开启" : "麦克风关闭") + " · " + (clip ? "剪贴板同步开启" : "剪贴板同步关闭");
+function featureSummary(mic, clip, file) {
+  return (
+    (mic ? "麦克风开启" : "麦克风关闭") +
+    " · " +
+    (clip ? "剪贴板同步开启" : "剪贴板同步关闭") +
+    " · " +
+    (file ? "文件互传开启" : "文件互传关闭")
+  );
 }
 
 function renderFeatureControls() {
   const disabled = featureSaving;
   els.chkMic.disabled = disabled;
   els.chkClip.disabled = disabled;
+  els.chkFile.disabled = disabled;
   els.chkTrayOnly.disabled = disabled;
-  els.chkFile.disabled = true;
   els.featureSave.disabled = featureSaving || !featureDirty;
   els.featureSave.textContent = featureSaving ? "保存中…" : "保存";
 
@@ -385,12 +458,13 @@ function renderFeatureControls() {
     const applied = {
       mic: !!state.appliedMicEnabled,
       clip: !!state.appliedClipboardSync,
+      file: !!state.appliedFileTransfer,
     };
-    if (applied.mic !== saved.mic || applied.clip !== saved.clip) {
-      text = "配置已保存，但后台当前生效：" + featureSummary(applied.mic, applied.clip);
+    if (applied.mic !== saved.mic || applied.clip !== saved.clip || applied.file !== saved.file) {
+      text = "配置已保存，但后台当前生效：" + featureSummary(applied.mic, applied.clip, applied.file);
       tone = "warn";
     } else {
-      text = "后台当前生效：" + featureSummary(applied.mic, applied.clip);
+      text = "后台当前生效：" + featureSummary(applied.mic, applied.clip, applied.file);
       tone = "ok";
     }
   }
@@ -465,6 +539,12 @@ function switchTab(tab) {
   } else {
     stopLogs();
   }
+  if (tab === "filetransfer") {
+    if (state) refreshState(true);
+    startTransferTab();
+  } else {
+    stopTransferTab();
+  }
 }
 
 // 连接页仅在可见且窗口真正处于前台（拥有焦点）时每 1.5 秒静默刷新一次；切走、失焦、最小化或隐藏即停止，重新可见/聚焦时立即补刷一次。
@@ -521,6 +601,108 @@ function stopLogs() {
   if (logsTimer) {
     clearInterval(logsTimer);
     logsTimer = 0;
+  }
+}
+
+// 文件互传 Tab 仅在可见且窗口处于前台时运行：每 1.5 秒刷新会话/开关，有进行中任务时每 250ms 拉取进度；
+// 切走、失焦、最小化或隐藏立即停止，重新进入/聚焦时马上补拉一次。
+function isTransferForeground() {
+  return activeTab === "filetransfer" && !document.hidden && document.hasFocus();
+}
+
+function startTransferTab() {
+  if (!isTransferForeground()) {
+    stopTransferTab();
+    return;
+  }
+  if (!ftStateTimer) {
+    ftStateTimer = setInterval(() => {
+      if (!isTransferForeground()) {
+        stopTransferTab();
+        return;
+      }
+      if (!stateRefreshing) refreshState(true);
+    }, CONNECT_POLL_MS);
+  }
+  scheduleTransferPoll(0);
+}
+
+function stopTransferTab() {
+  if (ftStateTimer) {
+    clearInterval(ftStateTimer);
+    ftStateTimer = 0;
+  }
+  if (transferPollTimer) {
+    clearTimeout(transferPollTimer);
+    transferPollTimer = 0;
+  }
+}
+
+function scheduleTransferPoll(delay) {
+  if (transferPollTimer) clearTimeout(transferPollTimer);
+  transferPollTimer = 0;
+  if (!isTransferForeground()) return;
+  transferPollTimer = setTimeout(pollTransferState, delay);
+}
+
+function normalizeTransferState(t) {
+  const s = t || {};
+  const phase = s.phase || "idle";
+  return {
+    taskId: Number(s.taskId || 0),
+    kind: s.kind || "",
+    phase,
+    serial: s.serial || "",
+    currentFile: s.currentFile || "",
+    currentPercent: Math.max(0, Math.min(100, Number(s.currentPercent || 0))),
+    percent: Math.max(0, Math.min(100, Number(s.percent || 0))),
+    bytesDone: Number(s.bytesDone || 0),
+    bytesTotal: Number(s.bytesTotal || 0),
+    speedBps: Number(s.speedBps || 0),
+    elapsedMs: Number(s.elapsedMs || 0),
+    summary: s.summary || "",
+    error: s.error || "",
+  };
+}
+
+function isTransferRunning() {
+  return transferState.phase === "running";
+}
+
+async function pollTransferState() {
+  if (!isTransferForeground() || transferPollInFlight) return;
+  transferPollInFlight = true;
+  try {
+    const st = await UIService.GetTransferState();
+    if (isTransferForeground() || transferState.phase === "running") {
+      const prev = transferState;
+      const next = normalizeTransferState(st);
+      const changed =
+        prev.taskId !== next.taskId ||
+        prev.phase !== next.phase ||
+        prev.kind !== next.kind ||
+        prev.currentFile !== next.currentFile ||
+        prev.currentPercent !== next.currentPercent ||
+        prev.percent !== next.percent ||
+        prev.bytesDone !== next.bytesDone ||
+        prev.bytesTotal !== next.bytesTotal ||
+        prev.speedBps !== next.speedBps ||
+        prev.elapsedMs !== next.elapsedMs ||
+        prev.summary !== next.summary ||
+        prev.error !== next.error;
+      transferState = next;
+      if (changed) {
+        renderTransferTask();
+        renderTransferControls();
+      }
+    }
+  } catch (e) {
+    // 桥接异常时保留上一份状态，由上方会话轮询展示“后台已断开”。
+  } finally {
+    transferPollInFlight = false;
+    if (isTransferForeground()) {
+      scheduleTransferPoll(isTransferRunning() ? TRANSFER_ACTIVE_POLL_MS : TRANSFER_IDLE_POLL_MS);
+    }
   }
 }
 
@@ -1068,6 +1250,7 @@ function onFeatureDraftChange() {
   featureDraft = {
     mic: els.chkMic.checked,
     clip: els.chkClip.checked,
+    file: els.chkFile.checked,
     tray: els.chkTrayOnly.checked,
   };
   featureError = "";
@@ -1081,22 +1264,29 @@ async function onSaveFeatures() {
   featureError = "";
   const mic = els.chkMic.checked;
   const clip = els.chkClip.checked;
+  const file = els.chkFile.checked;
   const tray = els.chkTrayOnly.checked;
   const hadBackend = !!state.backendAlive;
   const trayChanged = tray !== !!state.startInTray;
+  const prevFile = !!state.fileTransfer;
   renderFeatureControls();
   try {
-    await UIService.SaveFeatures(mic, clip, tray);
-    featureDraft = { mic, clip, tray };
-    featureBaseline = { mic, clip, tray };
+    await UIService.SaveFeatures(mic, clip, file, tray);
+    featureDraft = { mic, clip, file, tray };
+    featureBaseline = { mic, clip, file, tray };
     state.micEnabled = mic;
     state.clipboardSync = clip;
+    state.fileTransfer = file;
     state.startInTray = tray;
     if (hadBackend) {
       state.appliedMicEnabled = mic;
       state.appliedClipboardSync = clip;
+      state.appliedFileTransfer = file;
     }
     featureDirty = false;
+    if (prevFile && !file && transferState.phase === "running") {
+      toast("已关闭文件互传，正在取消传输任务");
+    }
     let msg = hadBackend ? "功能设置已保存并生效" : "已保存，下次启动借麦时生效";
     if (hadBackend && trayChanged) msg += "（启动方式下次启动生效）";
     toast(msg);
@@ -1111,6 +1301,659 @@ async function onSaveFeatures() {
     featureSaving = false;
     renderFeatureControls();
   }
+}
+
+function fileFeatureActive() {
+  return !!(state && state.backendAlive && state.fileTransfer && state.appliedFileTransfer);
+}
+
+function sessionRunning() {
+  return !!(state && state.backendAlive && sessionOf(state).state === "running");
+}
+
+function formatBytes(n) {
+  const v = Number(n || 0);
+  if (!isFinite(v) || v <= 0) return "0 B";
+  if (v < 1024) return Math.round(v) + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let x = v / 1024;
+  let i = 0;
+  while (x >= 1024 && i < units.length - 1) {
+    x /= 1024;
+    i++;
+  }
+  return (x >= 100 ? x.toFixed(0) : x.toFixed(1)) + " " + units[i];
+}
+
+function formatSpeed(bps) {
+  const v = Number(bps || 0);
+  if (!isFinite(v) || v <= 0) return "";
+  return formatBytes(v) + "/s";
+}
+
+function formatElapsed(ms) {
+  const total = Math.max(0, Math.round(Number(ms || 0) / 1000));
+  if (total < 60) return (Number(ms || 0) / 1000).toFixed(1) + " 秒";
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m + " 分 " + s + " 秒";
+}
+
+function mergePushPaths(base, incoming) {
+  const seen = new Set((base || []).map((p) => String(p).toLowerCase()));
+  const out = (base || []).slice();
+  for (const raw of incoming || []) {
+    const p = String(raw || "").trim();
+    if (!p) continue;
+    const key = p.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
+}
+
+function mergePullPaths(base, incoming) {
+  const seen = new Set(base || []);
+  const out = (base || []).slice();
+  for (const raw of incoming || []) {
+    const p = String(raw || "").trim();
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+  }
+  return out;
+}
+
+function renderPathList(container, paths, emptyText, onRemove) {
+  container.replaceChildren();
+  if (!paths.length) {
+    const empty = document.createElement("div");
+    empty.className = "ft-path-empty";
+    empty.textContent = emptyText;
+    container.appendChild(empty);
+    return;
+  }
+  for (const p of paths) {
+    const row = document.createElement("div");
+    row.className = "ft-path-item";
+    const text = document.createElement("span");
+    text.className = "ft-path-text";
+    text.textContent = p;
+    text.title = p;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ft-path-remove";
+    remove.setAttribute("aria-label", "移除 " + p);
+    remove.title = "移除";
+    remove.textContent = "×";
+    remove.addEventListener("click", () => onRemove(p));
+    row.append(text, remove);
+    container.appendChild(row);
+  }
+}
+
+function renderPushSelection() {
+  renderPathList(els.ftPushList, ftPushPaths, "尚未选择文件或目录", (p) => {
+    ftPushPaths = ftPushPaths.filter((x) => x !== p);
+    renderPushSelection();
+    renderTransferControls();
+  });
+}
+
+function renderPullSelection() {
+  renderPathList(els.ftPullList, ftPullPaths, "尚未选择手机文件或目录", (p) => {
+    ftPullPaths = ftPullPaths.filter((x) => x !== p);
+    renderPullSelection();
+    renderTransferControls();
+  });
+}
+
+function renderTransferControls() {
+  if (!state) return;
+  let banner = "";
+  let tone = "warning";
+  if (!state.backendAlive) {
+    banner = "后台已断开，请重新启动 BorrowMic.exe；后台断开后传输任务不会继续。";
+  } else if (!state.fileTransfer) {
+    banner = "文件互传已关闭。请先到「功能」页开启「文件互传」并保存。";
+  } else if (!state.appliedFileTransfer) {
+    banner = "配置已保存，但文件互传尚未在后台生效；请到「功能」页重新保存，或稍候重试。";
+  } else if (!sessionRunning()) {
+    banner = "请先在「连接」页连接手机并等待会话处于“使用中”，再开始传输文件。";
+    tone = "info";
+  }
+  els.ftBanner.textContent = banner;
+  els.ftBanner.classList.toggle("hidden", !banner);
+  els.ftBanner.classList.toggle("warning", tone === "warning");
+  els.ftBanner.classList.toggle("info", tone !== "warning");
+
+  const canUse = fileFeatureActive();
+  const canBrowsePhone = canUse && sessionRunning();
+  const running = isTransferRunning();
+  const busy = ftRequestBusy || running;
+
+  els.ftPushRemoteDir.textContent = ftPushRemoteDir || FT_DEFAULT_REMOTE_DIR;
+  for (const btn of els.ftQuickButtons) {
+    btn.classList.toggle("active", btn.dataset.ftQuick === ftPushRemoteDir);
+  }
+  els.ftPullLocalDir.textContent = ftPullLocalDir || "尚未选择电脑存放目录";
+
+  els.ftPushBrowse.disabled = !canBrowsePhone || phoneDir !== null;
+  els.ftPullPickPhone.disabled = !canBrowsePhone || phoneDir !== null;
+  els.ftPullPickFolder.disabled = ftRequestBusy;
+  els.ftPushPickFiles.disabled = ftRequestBusy;
+  els.ftPushPickFolder.disabled = ftRequestBusy;
+
+  els.ftPushStart.disabled = !canUse || !sessionRunning() || !ftPushPaths.length || busy;
+  els.ftPullStart.disabled = !canUse || !sessionRunning() || !ftPullPaths.length || !ftPullLocalDir || busy;
+  els.ftPushStart.title = running
+    ? "当前已有传输任务，请等待完成或先取消"
+    : !canUse
+      ? "文件互传未开启或后台尚未生效"
+      : !sessionRunning()
+        ? "请先连接手机并等待会话运行中"
+        : "";
+  els.ftPullStart.title = els.ftPushStart.title;
+
+  els.ftCancel.disabled = ftRequestBusy || !state.backendAlive;
+}
+
+function renderTransferTask() {
+  const t = transferState;
+  const phase = t.phase || "idle";
+  const labels = { idle: "空闲", running: "传输中", success: "已完成", failed: "失败", cancelled: "已取消" };
+  els.ftTaskBadge.textContent = labels[phase] || phase;
+  els.ftTaskBadge.className = "ft-task-badge " + phase;
+  if (phase === "idle") {
+    els.ftTaskEmpty.classList.remove("hidden");
+    els.ftTaskBody.classList.add("hidden");
+    return;
+  }
+  els.ftTaskEmpty.classList.add("hidden");
+  els.ftTaskBody.classList.remove("hidden");
+
+  const kindText = t.kind === "push" ? "推送（电脑 → 手机）" : t.kind === "pull" ? "拉取（手机 → 电脑）" : "文件传输";
+  els.ftTaskKind.textContent = kindText;
+  const statusText = {
+    running: "正在传输…",
+    success: "传输完成",
+    failed: "传输失败",
+    cancelled: "传输已取消",
+  };
+  els.ftTaskStatus.textContent = statusText[phase] || phase;
+
+  let barPct = 0;
+  let indeterminate = false;
+  if (phase === "running") {
+    if (t.kind === "push" && t.percent > 0) barPct = t.percent;
+    else if (t.currentPercent > 0) barPct = t.currentPercent;
+    else indeterminate = true;
+  } else if (phase === "success") {
+    barPct = 100;
+  } else {
+    barPct = t.kind === "push" && t.percent > 0 ? t.percent : t.currentPercent || t.percent;
+  }
+  els.ftProgress.classList.toggle("indeterminate", indeterminate);
+  els.ftProgressFill.style.width = indeterminate ? "35%" : Math.max(0, Math.min(100, barPct)) + "%";
+
+  if (phase === "running") {
+    if (t.kind === "push" && t.percent > 0) els.ftTaskPercent.textContent = t.percent + "%";
+    else if (t.currentPercent > 0) els.ftTaskPercent.textContent = "当前文件 " + t.currentPercent + "%";
+    else els.ftTaskPercent.textContent = "传输中…";
+  } else if (phase === "success") {
+    els.ftTaskPercent.textContent = "100%";
+  } else {
+    els.ftTaskPercent.textContent = barPct > 0 ? Math.round(barPct) + "%" : "";
+  }
+  els.ftTaskCurrent.textContent =
+    phase === "running"
+      ? t.currentFile
+        ? "当前：" + t.currentFile
+        : "准备中…"
+      : t.currentFile
+        ? "最后文件：" + t.currentFile
+        : "";
+
+  let bytesText = "";
+  if (t.bytesTotal > 0) bytesText = "已传 " + formatBytes(t.bytesDone) + " / " + formatBytes(t.bytesTotal);
+  else if (t.bytesDone > 0) bytesText = "已传 " + formatBytes(t.bytesDone);
+  els.ftTaskBytes.textContent = bytesText;
+
+  const speed = formatSpeed(t.speedBps);
+  if (phase === "running") {
+    els.ftTaskSpeed.textContent = speed ? "速度 " + speed : "速度测量中…";
+  } else {
+    els.ftTaskSpeed.textContent = speed ? "平均速度 " + speed : "";
+  }
+  els.ftTaskElapsed.textContent = t.elapsedMs > 0 ? "耗时 " + formatElapsed(t.elapsedMs) : "";
+
+  if (phase === "success") {
+    els.ftTaskSummary.textContent = t.summary || "传输完成";
+    els.ftTaskSummary.classList.remove("hidden");
+  } else if (phase === "cancelled") {
+    els.ftTaskSummary.textContent = t.summary || "已取消传输";
+    els.ftTaskSummary.classList.remove("hidden");
+  } else {
+    els.ftTaskSummary.textContent = "";
+    els.ftTaskSummary.classList.add("hidden");
+  }
+  if (phase === "failed") {
+    els.ftTaskError.textContent = "失败原因：" + (t.error || "未知错误");
+    els.ftTaskError.classList.remove("hidden");
+  } else {
+    els.ftTaskError.textContent = "";
+    els.ftTaskError.classList.add("hidden");
+  }
+  els.ftCancel.classList.toggle("hidden", phase !== "running");
+  els.ftCancel.disabled = ftRequestBusy || !state || !state.backendAlive;
+}
+
+function renderFileTransfer() {
+  if (!state) return;
+  renderPushSelection();
+  renderPullSelection();
+  renderTransferControls();
+  renderTransferTask();
+}
+
+async function initFileTransferDefaults() {
+  if (ftLocalDirInitialized) return;
+  ftLocalDirInitialized = true;
+  try {
+    const dir = await UIService.GetDefaultDownloadDir();
+    if (dir && !ftPullLocalDir) {
+      ftPullLocalDir = String(dir);
+      renderTransferControls();
+    }
+  } catch (e) {
+    // 拿不到默认下载目录时保留为空，用户可手动点击“更改…”选择。
+  }
+}
+
+function addPushPaths(paths) {
+  const before = ftPushPaths.length;
+  ftPushPaths = mergePushPaths(ftPushPaths, paths);
+  renderPushSelection();
+  renderTransferControls();
+  const added = ftPushPaths.length - before;
+  if (added > 0) toast("已添加 " + added + " 项到推送列表");
+  else if (paths && paths.length) toast("所选项目已在推送列表中");
+}
+
+function addPullPaths(paths) {
+  const before = ftPullPaths.length;
+  ftPullPaths = mergePullPaths(ftPullPaths, paths);
+  renderPullSelection();
+  renderTransferControls();
+  const added = ftPullPaths.length - before;
+  if (added > 0) toast("已添加 " + added + " 项到拉取列表");
+  else if (paths && paths.length) toast("所选项目已在拉取列表中");
+}
+
+function isDialogCancel(e) {
+  const text = errText(e).toLowerCase();
+  return text.includes("cancel") || text.includes("取消");
+}
+
+async function onPickPushFiles() {
+  try {
+    const res = await UIService.PickLocalFiles();
+    if (Array.isArray(res) && res.length) addPushPaths(res);
+  } catch (e) {
+    if (!isDialogCancel(e)) toast("选择文件失败：" + errText(e), true);
+  }
+}
+
+async function onPickPushFolder() {
+  try {
+    const res = await UIService.PickLocalFolder("选择要推送到手机的文件夹");
+    if (res) addPushPaths([res]);
+  } catch (e) {
+    if (!isDialogCancel(e)) toast("选择文件夹失败：" + errText(e), true);
+  }
+}
+
+async function onPickPullFolder() {
+  try {
+    const res = await UIService.PickLocalFolder("选择电脑存放目录（拉取的文件将保存到这里）");
+    if (res) {
+      ftPullLocalDir = String(res);
+      renderTransferControls();
+    }
+  } catch (e) {
+    if (!isDialogCancel(e)) toast("选择文件夹失败：" + errText(e), true);
+  }
+}
+
+async function onStartPush() {
+  if (ftRequestBusy || isTransferRunning()) return;
+  if (!fileFeatureActive()) {
+    toast("文件互传未开启或尚未在后台生效，请先到「功能」页开启并保存", true);
+    return;
+  }
+  if (!sessionRunning()) {
+    toast("请先连接手机并等待会话运行中", true);
+    return;
+  }
+  if (!ftPushPaths.length) {
+    toast("请先选择要推送的文件或目录", true);
+    return;
+  }
+  const paths = ftPushPaths.slice();
+  const remoteDir = ftPushRemoteDir || FT_DEFAULT_REMOTE_DIR;
+  ftRequestBusy = true;
+  renderTransferControls();
+  try {
+    await UIService.StartPush(paths, remoteDir);
+    toast("已开始推送（同名文件将直接覆盖）");
+    transferState = normalizeTransferState({ phase: "running", kind: "push", currentPercent: 0, percent: 0 });
+    renderTransferTask();
+    if (els.ftTaskCard) els.ftTaskCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    await pollTransferState();
+  } catch (e) {
+    toast("开始推送失败：" + errText(e), true);
+  } finally {
+    ftRequestBusy = false;
+    renderTransferControls();
+    renderTransferTask();
+  }
+}
+
+async function onStartPull() {
+  if (ftRequestBusy || isTransferRunning()) return;
+  if (!fileFeatureActive()) {
+    toast("文件互传未开启或尚未在后台生效，请先到「功能」页开启并保存", true);
+    return;
+  }
+  if (!sessionRunning()) {
+    toast("请先连接手机并等待会话运行中", true);
+    return;
+  }
+  if (!ftPullPaths.length) {
+    toast("请先选择要拉取的手机文件或目录", true);
+    return;
+  }
+  if (!ftPullLocalDir) {
+    toast("请先选择电脑存放目录", true);
+    return;
+  }
+  const paths = ftPullPaths.slice();
+  const localDir = ftPullLocalDir;
+  ftRequestBusy = true;
+  renderTransferControls();
+  try {
+    await UIService.StartPull(paths, localDir);
+    toast("已开始拉取（电脑上的同名文件将直接覆盖）");
+    transferState = normalizeTransferState({ phase: "running", kind: "pull", currentPercent: 0, percent: 0 });
+    renderTransferTask();
+    if (els.ftTaskCard) els.ftTaskCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    await pollTransferState();
+  } catch (e) {
+    toast("开始拉取失败：" + errText(e), true);
+  } finally {
+    ftRequestBusy = false;
+    renderTransferControls();
+    renderTransferTask();
+  }
+}
+
+async function onCancelTransfer() {
+  if (ftRequestBusy || !isTransferRunning()) return;
+  ftRequestBusy = true;
+  renderTransferControls();
+  try {
+    await UIService.CancelTransfer();
+    toast("正在取消传输…");
+  } catch (e) {
+    toast("取消传输失败：" + errText(e), true);
+  } finally {
+    ftRequestBusy = false;
+    renderTransferControls();
+    renderTransferTask();
+    scheduleTransferPoll(100);
+  }
+}
+
+// ---------- 手机目录浏览弹窗 ----------
+
+function setPhoneDirError(msg) {
+  els.phoneDirError.textContent = msg || "";
+  els.phoneDirError.classList.toggle("hidden", !msg);
+}
+
+async function loadPhoneDir(p) {
+  if (!phoneDir) return;
+  phoneDir.busy = true;
+  phoneDir.error = "";
+  renderPhoneDir();
+  try {
+    const res = await UIService.ListPhoneDir(p);
+    if (!phoneDir) return;
+    phoneDir.path = (res && res.path) || p;
+    phoneDir.parent = (res && res.parent) || "";
+    phoneDir.entries = Array.isArray(res && res.entries) ? res.entries : [];
+    phoneDir.truncated = !!(res && res.truncated);
+    phoneDir.error = "";
+  } catch (e) {
+    if (!phoneDir) return;
+    phoneDir.error = errText(e);
+  }
+  phoneDir.busy = false;
+  renderPhoneDir();
+}
+
+async function openPhoneDir(mode) {
+  if (phoneDir) return;
+  if (!fileFeatureActive()) {
+    toast("文件互传未开启或尚未在后台生效，请先到「功能」页开启并保存", true);
+    return;
+  }
+  if (!sessionRunning()) {
+    toast("请先连接手机并等待会话运行中", true);
+    return;
+  }
+  phoneDirPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const startPath = mode === "push" ? ftPushRemoteDir || FT_DEFAULT_REMOTE_DIR : "/sdcard";
+  phoneDir = {
+    mode,
+    path: startPath,
+    parent: "",
+    entries: [],
+    selected: new Set(),
+    busy: true,
+    error: "",
+    truncated: false,
+  };
+  els.phoneDirTitle.textContent = mode === "push" ? "选择手机接收目录" : "选择要拉取的文件或目录";
+  els.phoneDirHint.textContent =
+    mode === "push"
+      ? "点击文件夹进入，确认后把当前文件夹设为推送目标。"
+      : "勾选要拉取的文件或文件夹（可跨目录多选）；点击文件夹名称进入浏览。";
+  els.phoneDirCurrent.classList.toggle("hidden", mode !== "pull");
+  setPhoneDirError("");
+  els.phoneDirBackdrop.classList.remove("hidden");
+  if (els.app) els.app.inert = true;
+  document.addEventListener("keydown", onPhoneDirKeydown, true);
+  renderPhoneDir();
+  await loadPhoneDir(startPath);
+  if (phoneDir && phoneDir.error && startPath !== "/sdcard") {
+    const originalErr = phoneDir.error;
+    await loadPhoneDir("/sdcard");
+    if (phoneDir && !phoneDir.error) {
+      phoneDir.error = "原目录不可用（" + originalErr + "），已打开 /sdcard";
+      renderPhoneDir();
+    }
+  }
+  if (phoneDir) {
+    renderTransferControls();
+    setTimeout(() => {
+      if (phoneDir) els.phoneDirClose.focus();
+    }, 0);
+  }
+}
+
+function closePhoneDir(restoreFocus = true) {
+  if (!phoneDir) return;
+  phoneDir = null;
+  els.phoneDirBackdrop.classList.add("hidden");
+  if (els.app) els.app.inert = false;
+  els.phoneDirList.replaceChildren();
+  setPhoneDirError("");
+  document.removeEventListener("keydown", onPhoneDirKeydown, true);
+  renderTransferControls();
+  if (restoreFocus && phoneDirPrevFocus && phoneDirPrevFocus.isConnected) phoneDirPrevFocus.focus();
+  phoneDirPrevFocus = null;
+}
+
+function onPhoneDirKeydown(ev) {
+  if (!phoneDir) return;
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closePhoneDir(true);
+    return;
+  }
+  if (ev.key !== "Tab") return;
+  const focusables = Array.from(els.phoneDirDialog.querySelectorAll("button:not([disabled]), input:not([disabled])")).filter(
+    (el) => !el.closest(".hidden") && el.getClientRects().length > 0
+  );
+  if (!focusables.length) {
+    ev.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  if (ev.shiftKey) {
+    if (active === first || !els.phoneDirDialog.contains(active)) {
+      ev.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !els.phoneDirDialog.contains(active)) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
+function togglePhoneDirSelection(path, checked) {
+  if (!phoneDir) return;
+  if (checked) phoneDir.selected.add(path);
+  else phoneDir.selected.delete(path);
+  renderPhoneDir();
+}
+
+function renderPhoneDir() {
+  if (!phoneDir) return;
+  const mode = phoneDir.mode;
+  const busy = phoneDir.busy;
+  els.phoneDirPath.textContent = phoneDir.path || "/sdcard";
+  els.phoneDirPath.title = phoneDir.path || "/sdcard";
+  els.phoneDirUp.disabled = busy || !phoneDir.parent;
+  els.phoneDirRefresh.disabled = busy;
+  els.phoneDirClose.disabled = false;
+  els.phoneDirCancel.disabled = false;
+  setPhoneDirError(phoneDir.error);
+
+  const list = els.phoneDirList;
+  list.replaceChildren();
+  let entries = phoneDir.entries || [];
+  if (mode === "push") entries = entries.filter((e) => e.isDir);
+  if (busy && !entries.length) {
+    const loading = document.createElement("div");
+    loading.className = "phone-dir-empty";
+    loading.textContent = "正在读取手机目录…";
+    list.appendChild(loading);
+  } else if (!entries.length && !phoneDir.error) {
+    const empty = document.createElement("div");
+    empty.className = "phone-dir-empty";
+    empty.textContent = mode === "push" ? "没有子文件夹，可点击“选择当前文件夹”" : "此目录为空";
+    list.appendChild(empty);
+  } else {
+    if (phoneDir.truncated) {
+      const note = document.createElement("div");
+      note.className = "phone-dir-note";
+      note.textContent = "目录项目过多，仅显示前 2000 项；可进入子目录或直接选择当前文件夹。";
+      list.appendChild(note);
+    }
+    for (const e of entries) {
+      const row = document.createElement("div");
+      row.className = "phone-dir-row";
+      if (mode === "pull") {
+        const label = document.createElement("label");
+        label.className = "phone-dir-check";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = phoneDir.selected.has(e.path);
+        cb.setAttribute("aria-label", "选择 " + e.name);
+        cb.addEventListener("change", () => togglePhoneDirSelection(e.path, cb.checked));
+        label.appendChild(cb);
+        row.appendChild(label);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "phone-dir-entry " + (e.isDir ? "dir" : "file");
+      btn.title = e.path;
+      const icon = document.createElement("span");
+      icon.className = "phone-dir-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = e.isDir ? "📁" : "📄";
+      const name = document.createElement("span");
+      name.className = "phone-dir-name";
+      name.textContent = e.name;
+      btn.append(icon, name);
+      if (e.isDir) {
+        btn.addEventListener("click", () => {
+          if (!phoneDir || phoneDir.busy) return;
+          loadPhoneDir(e.path);
+        });
+      } else if (mode === "pull") {
+        btn.addEventListener("click", () => {
+          if (!phoneDir) return;
+          togglePhoneDirSelection(e.path, !phoneDir.selected.has(e.path));
+        });
+      }
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+  }
+
+  if (mode === "push") {
+    els.phoneDirConfirm.textContent = "选择当前文件夹";
+    els.phoneDirConfirm.disabled = busy || !phoneDir.path;
+    els.phoneDirConfirm.title = phoneDir.path ? "将 " + phoneDir.path + " 设为推送目录" : "";
+    els.phoneDirCurrent.classList.add("hidden");
+  } else {
+    const n = phoneDir.selected.size;
+    els.phoneDirConfirm.textContent = "拉取所选（" + n + "）";
+    els.phoneDirConfirm.disabled = busy || n === 0;
+    els.phoneDirConfirm.title = n === 0 ? "请先勾选文件或文件夹" : "拉取已勾选的项目";
+    els.phoneDirCurrent.classList.remove("hidden");
+    els.phoneDirCurrent.textContent = "拉取当前文件夹";
+    els.phoneDirCurrent.disabled = busy || !phoneDir.path;
+  }
+}
+
+function onPhoneDirConfirm() {
+  if (!phoneDir || phoneDir.busy) return;
+  if (phoneDir.mode === "push") {
+    const dir = phoneDir.path;
+    closePhoneDir(true);
+    ftPushRemoteDir = dir;
+    renderTransferControls();
+    toast("推送目录已设为：" + dir);
+    return;
+  }
+  const picks = Array.from(phoneDir.selected);
+  closePhoneDir(true);
+  if (picks.length) addPullPaths(picks);
+}
+
+function onPhoneDirCurrent() {
+  if (!phoneDir || phoneDir.busy || phoneDir.mode !== "pull") return;
+  const dir = phoneDir.path;
+  closePhoneDir(true);
+  addPullPaths([dir]);
 }
 
 Events.On("pair:update", (ev) => {
@@ -1150,8 +1993,76 @@ els.pairCancel.addEventListener("click", onCancelPair);
 els.connectCancel.addEventListener("click", onCancelPair);
 els.chkMic.addEventListener("change", onFeatureDraftChange);
 els.chkClip.addEventListener("change", onFeatureDraftChange);
+els.chkFile.addEventListener("change", onFeatureDraftChange);
 els.chkTrayOnly.addEventListener("change", onFeatureDraftChange);
 els.featureSave.addEventListener("click", onSaveFeatures);
+
+els.ftPushPickFiles.addEventListener("click", onPickPushFiles);
+els.ftPushPickFolder.addEventListener("click", onPickPushFolder);
+els.ftPushClear.addEventListener("click", () => {
+  ftPushPaths = [];
+  renderPushSelection();
+  renderTransferControls();
+});
+els.ftPushDrop.addEventListener("click", onPickPushFiles);
+els.ftPushDrop.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    onPickPushFiles();
+  }
+});
+for (const name of ["dragenter", "dragover"]) {
+  els.ftPushDrop.addEventListener(name, () => els.ftPushDrop.classList.add("drop-active"));
+}
+els.ftPushDrop.addEventListener("dragleave", (ev) => {
+  if (!ev.relatedTarget || !els.ftPushDrop.contains(ev.relatedTarget)) els.ftPushDrop.classList.remove("drop-active");
+});
+els.ftPushDrop.addEventListener("drop", () => els.ftPushDrop.classList.remove("drop-active"));
+for (const btn of els.ftQuickButtons) {
+  btn.addEventListener("click", () => {
+    ftPushRemoteDir = btn.dataset.ftQuick || FT_DEFAULT_REMOTE_DIR;
+    renderTransferControls();
+  });
+}
+els.ftPushBrowse.addEventListener("click", () => openPhoneDir("push"));
+els.ftPushStart.addEventListener("click", onStartPush);
+els.ftPullPickPhone.addEventListener("click", () => openPhoneDir("pull"));
+els.ftPullClear.addEventListener("click", () => {
+  ftPullPaths = [];
+  renderPullSelection();
+  renderTransferControls();
+});
+els.ftPullPickFolder.addEventListener("click", onPickPullFolder);
+els.ftPullStart.addEventListener("click", onStartPull);
+els.ftCancel.addEventListener("click", onCancelTransfer);
+
+els.phoneDirClose.addEventListener("click", () => closePhoneDir(true));
+els.phoneDirCancel.addEventListener("click", () => closePhoneDir(true));
+els.phoneDirUp.addEventListener("click", () => {
+  if (phoneDir && !phoneDir.busy && phoneDir.parent) loadPhoneDir(phoneDir.parent);
+});
+els.phoneDirRefresh.addEventListener("click", () => {
+  if (phoneDir && !phoneDir.busy) loadPhoneDir(phoneDir.path);
+});
+els.phoneDirConfirm.addEventListener("click", onPhoneDirConfirm);
+els.phoneDirCurrent.addEventListener("click", onPhoneDirCurrent);
+els.phoneDirBackdrop.addEventListener("mousedown", (ev) => {
+  els.phoneDirBackdrop._armed = ev.button === 0 && ev.target === els.phoneDirBackdrop;
+});
+els.phoneDirBackdrop.addEventListener("click", (ev) => {
+  const shouldCancel = !!els.phoneDirBackdrop._armed && ev.target === els.phoneDirBackdrop && phoneDir && !phoneDir.busy;
+  els.phoneDirBackdrop._armed = false;
+  if (shouldCancel) closePhoneDir(true);
+});
+
+Events.On("transfer:files-dropped", (ev) => {
+  els.ftPushDrop.classList.remove("drop-active");
+  const data = ev && ev.data;
+  const files = Array.isArray(data && data.files) ? data.files.filter((f) => typeof f === "string" && f.trim()) : [];
+  if (!files.length) return;
+  if (activeTab !== "filetransfer" || phoneDir) return;
+  addPushPaths(files);
+});
 els.refreshBtn.addEventListener("click", async () => {
   await refreshState();
   toast("已刷新");
@@ -1221,14 +2132,20 @@ window.addEventListener("focus", () => {
     if (!document.hidden) refreshState(true);
     startConnectPoll();
   }
+  if (activeTab === "filetransfer") {
+    if (!document.hidden) refreshState(true);
+    startTransferTab();
+  }
 });
 window.addEventListener("blur", () => {
   stopConnectPoll();
+  if (activeTab === "filetransfer") stopTransferTab();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopConnectPoll();
     stopLogs();
+    stopTransferTab();
     return;
   }
   if (activeTab === "connect") {
@@ -1236,11 +2153,17 @@ document.addEventListener("visibilitychange", () => {
     refreshState(true);
   }
   if (activeTab === "logs") startLogs();
+  if (activeTab === "filetransfer") {
+    refreshState(true);
+    startTransferTab();
+  }
 });
 window.addEventListener("pagehide", () => {
   stopConnectPoll();
   stopLogs();
+  stopTransferTab();
 });
 initWindowControls();
+initFileTransferDefaults();
 switchTab("connect");
 loadInitialState();

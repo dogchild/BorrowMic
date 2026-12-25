@@ -6,6 +6,8 @@ export {
     LogEntry,
     LogsResult,
     PairStatus,
+    PhoneDirEntry,
+    PhoneDirListing,
     SavedDevice,
     State
 } from "./models.js";

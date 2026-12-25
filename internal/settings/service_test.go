@@ -516,6 +516,10 @@ type testUIControl struct {
 	disconnects int
 	featureReqs []uibridge.FeatureRequest
 	featureErr  error
+	transfer    uibridge.TransferState
+	transfers   []uibridge.TransferRequest
+	transferErr error
+	cancelCount int
 }
 
 func (c *testUIControl) Session() uibridge.SessionState {
@@ -547,6 +551,30 @@ func (c *testUIControl) UpdateFeatures(req uibridge.FeatureRequest) error {
 	c.featureReqs = append(c.featureReqs, req)
 	c.session.MicEnabled = req.MicEnabled
 	c.session.ClipboardSync = req.ClipboardSync
+	c.session.FileTransfer = req.FileTransfer
+	return nil
+}
+
+func (c *testUIControl) TransferState() uibridge.TransferState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.transfer
+}
+
+func (c *testUIControl) StartTransfer(req uibridge.TransferRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.transferErr != nil {
+		return c.transferErr
+	}
+	c.transfers = append(c.transfers, req)
+	return nil
+}
+
+func (c *testUIControl) CancelTransfer() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancelCount++
 	return nil
 }
 
@@ -662,15 +690,15 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 	})
 	t.Cleanup(svc.Shutdown)
 
-	if err := svc.SaveFeatures(false, true, true); err != nil {
+	if err := svc.SaveFeatures(false, true, true, true); err != nil {
 		t.Fatal(err)
 	}
 	saved := config.Load(cfgPath, nil)
-	if saved.MicEnabled || !saved.ClipboardSync || !saved.StartInTray {
+	if saved.MicEnabled || !saved.ClipboardSync || !saved.FileTransfer || !saved.StartInTray {
 		t.Fatalf("配置未完整保存：%+v", saved)
 	}
 	ctrl.mu.Lock()
-	if len(ctrl.featureReqs) != 1 || ctrl.featureReqs[0].MicEnabled || !ctrl.featureReqs[0].ClipboardSync {
+	if len(ctrl.featureReqs) != 1 || ctrl.featureReqs[0].MicEnabled || !ctrl.featureReqs[0].ClipboardSync || !ctrl.featureReqs[0].FileTransfer {
 		t.Fatalf("featureReqs=%+v", ctrl.featureReqs)
 	}
 	ctrl.mu.Unlock()
@@ -678,7 +706,7 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.AppliedClipboardSync || st.AppliedMicEnabled {
+	if !st.AppliedClipboardSync || st.AppliedMicEnabled || !st.AppliedFileTransfer || !st.FileTransfer {
 		t.Fatalf("Applied 字段未反映后台运行状态：%+v", st)
 	}
 
@@ -686,12 +714,12 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 	ctrl.mu.Lock()
 	ctrl.featureErr = errors.New("缺少 scrcpy-server")
 	ctrl.mu.Unlock()
-	err = svc.SaveFeatures(true, false, false)
+	err = svc.SaveFeatures(true, false, false, false)
 	if err == nil || !strings.Contains(err.Error(), "配置已保存") || !strings.Contains(err.Error(), "缺少 scrcpy-server") {
 		t.Fatalf("热应用失败错误应明确，err=%v", err)
 	}
 	saved = config.Load(cfgPath, nil)
-	if !saved.MicEnabled || saved.ClipboardSync || saved.StartInTray {
+	if !saved.MicEnabled || saved.ClipboardSync || saved.FileTransfer || saved.StartInTray {
 		t.Fatalf("热应用失败后配置仍应保存：%+v", saved)
 	}
 
@@ -705,10 +733,108 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 		Version:    "test",
 	})
 	t.Cleanup(offline.Shutdown)
-	if err := offline.SaveFeatures(false, false, true); err != nil {
+	if err := offline.SaveFeatures(false, false, false, true); err != nil {
 		t.Fatalf("后台未运行时 SaveFeatures 应只保存：%v", err)
 	}
-	if saved = config.Load(cfgPath, nil); saved.MicEnabled || saved.ClipboardSync || !saved.StartInTray {
+	if saved = config.Load(cfgPath, nil); saved.MicEnabled || saved.ClipboardSync || saved.FileTransfer || !saved.StartInTray {
 		t.Fatalf("后台未运行保存结果异常：%+v", saved)
+	}
+}
+
+func TestParseLsOutputSortsAndHidesRestrictedDirs(t *testing.T) {
+	raw := "Movies/\r\nDownload/\r\nnotes.txt\r\n.\r\n..\r\nPictures/\r\n"
+	entries, truncated := parseLsOutput(raw, "/sdcard")
+	if truncated {
+		t.Fatal("should not be truncated")
+	}
+	want := []string{"Download/", "Movies/", "Pictures/", "notes.txt"}
+	if len(entries) != len(want) {
+		t.Fatalf("entries=%+v", entries)
+	}
+	for i, e := range entries {
+		if e.Name+map[bool]string{true: "/", false: ""}[e.IsDir] != want[i] {
+			t.Fatalf("entry[%d]=%+v want %s", i, e, want[i])
+		}
+		if e.Path != "/sdcard/"+e.Name {
+			t.Fatalf("entry path=%q", e.Path)
+		}
+	}
+	entries, _ = parseLsOutput("data/\nobb/\nDocuments/\nfoo.txt\n", "/sdcard/Android")
+	if len(entries) != 2 || entries[0].Name != "Documents" || entries[1].Name != "foo.txt" {
+		t.Fatalf("Android dir entries=%+v", entries)
+	}
+	if !restrictedAndroidDir("/sdcard/Android/data/x") || !restrictedAndroidDir("/sdcard/Android/obb") || restrictedAndroidDir("/sdcard/Android/datax") {
+		t.Fatal("restrictedAndroidDir mismatch")
+	}
+}
+
+func TestTransferServiceForwardingAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	bridgePath := filepath.Join(dir, "bin", "ui-bridge.json")
+	if err := config.Save(cfgPath, config.Default()); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &testUIControl{
+		session:  uibridge.SessionState{State: "running", Serial: "192.168.8.4:38973", FileTransfer: true},
+		transfer: uibridge.TransferState{TaskID: 3, Kind: "pull", Phase: "running", Percent: 30},
+	}
+	br, err := uibridge.StartWithControl(bridgePath, uibridge.NewHub(20), "test", os.Getpid(), ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+	svc := New(Options{
+		Root:       dir,
+		AdbPath:    filepath.Join(dir, "scrcpy", "adb.exe"),
+		ConfigPath: cfgPath,
+		LockPath:   filepath.Join(dir, "bin", "session.lock"),
+		BridgePath: bridgePath,
+		Version:    "test",
+	})
+	t.Cleanup(svc.Shutdown)
+
+	if st := svc.GetTransferState(); st.TaskID != 3 || st.Percent != 30 {
+		t.Fatalf("GetTransferState=%+v", st)
+	}
+	if err := svc.StartTransfer("push", []string{`C:\a.txt`}, nil, "/sdcard/Pictures", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartTransfer("pull", nil, []string{"/sdcard/Download/a.jpg"}, "", `C:\Users\L\Downloads`); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartTransfer("push", nil, nil, "/sdcard/Download", ""); err == nil {
+		t.Fatal("invalid request should fail before bridge")
+	}
+	if err := svc.CancelTransfer(); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.mu.Lock()
+	if len(ctrl.transfers) != 2 || ctrl.transfers[0].Kind != "push" || ctrl.transfers[0].RemoteDir != "/sdcard/Pictures" ||
+		ctrl.transfers[1].Kind != "pull" || ctrl.transfers[1].LocalDir != `C:\Users\L\Downloads` || ctrl.cancelCount != 1 {
+		t.Fatalf("transfers=%+v cancel=%d", ctrl.transfers, ctrl.cancelCount)
+	}
+	ctrl.transferErr = errors.New("当前已有传输任务正在进行")
+	ctrl.mu.Unlock()
+	if err := svc.StartTransfer("pull", nil, []string{"/sdcard/Download/a.jpg"}, "", `C:\out`); err == nil || !strings.Contains(err.Error(), "当前已有传输任务") {
+		t.Fatalf("bridge error should surface: %v", err)
+	}
+	ctrl.setSession(uibridge.SessionState{State: "idle"})
+	if _, err := svc.ListPhoneDir("/sdcard"); err == nil || !strings.Contains(err.Error(), "会话运行中") {
+		t.Fatalf("ListPhoneDir without running session err=%v", err)
+	}
+	if _, err := svc.ListPhoneDir("/etc"); err == nil {
+		t.Fatal("ListPhoneDir outside /sdcard should fail")
+	}
+	if _, err := svc.ListPhoneDir("/sdcard/Android/data"); err == nil || !strings.Contains(err.Error(), "Android/data") {
+		t.Fatalf("ListPhoneDir restricted dir err=%v", err)
+	}
+	if svc.GetDefaultDownloadDir() == "" {
+		t.Fatal("GetDefaultDownloadDir should return a path")
+	}
+	offline := New(Options{Root: dir, ConfigPath: cfgPath, BridgePath: filepath.Join(dir, "missing.json")})
+	t.Cleanup(offline.Shutdown)
+	if st := offline.GetTransferState(); st.Phase != "idle" {
+		t.Fatalf("offline state=%+v", st)
 	}
 }

@@ -46,13 +46,14 @@ type Config struct {
 	LastMode            string           `json:"LastMode"`
 	ClipboardSync       bool             `json:"ClipboardSync"`
 	MicEnabled          bool             `json:"MicEnabled"`
+	FileTransfer        bool             `json:"FileTransfer"`
 	StartInTray         bool             `json:"StartInTray"`
 	PairedDevices       []PairedDevice   `json:"PairedDevices"`
 	WindowPlacement     *WindowPlacement `json:"WindowPlacement,omitempty"`
 }
 
 func Default() *Config {
-	return &Config{VirtualPair: "Steam", ClipboardSync: true, MicEnabled: true}
+	return &Config{VirtualPair: "Steam", ClipboardSync: true, MicEnabled: true, FileTransfer: false}
 }
 
 func Load(path string, con *console.Console) *Config {
