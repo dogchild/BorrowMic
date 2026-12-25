@@ -79,17 +79,32 @@ func TestResolveWindowPlacementEnforcesMinimumSize(t *testing.T) {
 	primary := screenWorkArea{X: 0, Y: 0, Width: 1920, Height: 1040}
 	saved := &config.WindowPlacement{X: 100, Y: 80, Width: 500, Height: 400}
 	got := resolveWindowPlacement(saved, []screenWorkArea{primary})
-	want := restoredWindow{X: 100, Y: 80, Width: 860, Height: 600}
+	want := restoredWindow{X: 100, Y: 80, Width: 720, Height: 500}
 	if got != want {
 		t.Fatalf("过小记录应提升到最小尺寸：got=%+v want=%+v", got, want)
 	}
 
-	tiny := screenWorkArea{X: 0, Y: 0, Width: 800, Height: 500}
+	tiny := screenWorkArea{X: 0, Y: 0, Width: 700, Height: 400}
 	saved = &config.WindowPlacement{X: 200, Y: 100, Width: 1200, Height: 700}
 	got = resolveWindowPlacement(saved, []screenWorkArea{tiny})
-	want = restoredWindow{X: 0, Y: 0, Width: 860, Height: 600}
+	want = restoredWindow{X: 0, Y: 0, Width: 720, Height: 500}
 	if got != want {
 		t.Fatalf("大于工作区时仍不应低于最小尺寸：got=%+v want=%+v", got, want)
+	}
+}
+
+func TestResolveWindowPlacementFitsSmallScreenWithTaskbar(t *testing.T) {
+	// 800×600 屏幕：任务栏在底部单行（Win11 约 48 px）或双行 / 在左右侧时的工作区都应完整容纳最小窗口。
+	for _, area := range []screenWorkArea{
+		{X: 0, Y: 0, Width: 800, Height: 552},
+		{X: 0, Y: 0, Width: 800, Height: 520},
+		{X: 0, Y: 0, Width: 720, Height: 600},
+	} {
+		saved := &config.WindowPlacement{X: 50, Y: 40, Width: 1000, Height: 700}
+		got := resolveWindowPlacement(saved, []screenWorkArea{area})
+		if got.X < area.X || got.Y < area.Y || got.X+got.Width > area.X+area.Width || got.Y+got.Height > area.Y+area.Height {
+			t.Fatalf("工作区 %+v 应能完整容纳最小窗口：got=%+v", area, got)
+		}
 	}
 }
 

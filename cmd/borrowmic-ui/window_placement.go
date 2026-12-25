@@ -9,8 +9,9 @@ import (
 const (
 	defaultWindowWidth  = 980
 	defaultWindowHeight = 720
-	minWindowWidth      = 860
-	minWindowHeight     = 600
+	// 最小 720×500：800×600 屏幕即使任务栏占 40–80 px（底部单/双行或左右侧）也能完整容纳。
+	minWindowWidth  = 720
+	minWindowHeight = 500
 )
 
 // screenWorkArea 是一个显示器可用工作区（DIP 坐标），窗口应完整落在其中。

@@ -247,9 +247,16 @@ func probeWindow(probe windowProbe) windowProbeState {
 
 // windowRevealer 负责在首屏渲染完成后一次性显示隐藏创建的最大化窗口。
 // 超过 fallback 仍未收到前端信号时按超时兜底显示，保证页面脚本异常时窗口不会一直不可见。
+// 兜底计时仍从创建 revealer（wailsApp.Run 之前）起算，不往后拖；但真正调用显示必须等窗口
+// 就绪（MarkReady：收到 WindowRuntimeReady 或 WebViewNavigationCompleted，说明 Wails 已真实
+// 创建窗口且主循环在运行）。否则若进程在 Run 完成平台初始化前被卡住超过 fallback，Wails 的
+// Maximise 会退化为设置 StartState=WindowStateMaximised，落到“最大化后仍按 (X, Y) setPosition”
+// 的错位路径。计时到点时若尚未就绪，只记下已到点，等就绪信号一到立即显示，不再额外等待。
 type windowRevealer struct {
 	mu       sync.Mutex
 	revealed bool
+	ready    bool
+	timedOut bool
 	timer    *time.Timer
 	maximise func()
 	show     func()
@@ -263,9 +270,37 @@ func newWindowRevealer(maximise, show, arm func(), fallback time.Duration) *wind
 		arm:      arm,
 	}
 	r.mu.Lock()
-	r.timer = time.AfterFunc(fallback, r.Reveal)
+	r.timer = time.AfterFunc(fallback, r.onTimeout)
 	r.mu.Unlock()
 	return r
+}
+
+// MarkReady 由窗口就绪事件钩子调用（窗口已真正创建）；若兜底计时已到点则立即显示，
+// 否则继续等计时到点或前端 NotifyWindowReady 触发的 Reveal。
+func (r *windowRevealer) MarkReady() {
+	r.mu.Lock()
+	r.ready = true
+	shouldReveal := r.timedOut && !r.revealed
+	r.mu.Unlock()
+	if shouldReveal {
+		r.Reveal()
+	}
+}
+
+// onTimeout 是 fallback 计时器回调：窗口已就绪时按原逻辑兜底显示；尚未就绪时只记下
+// “已到点”，由 MarkReady 在就绪后立即显示。
+func (r *windowRevealer) onTimeout() {
+	r.mu.Lock()
+	if r.revealed {
+		r.mu.Unlock()
+		return
+	}
+	r.timedOut = true
+	ready := r.ready
+	r.mu.Unlock()
+	if ready {
+		r.Reveal()
+	}
 }
 
 // Reveal 只执行一次：先最大化隐藏窗口再显示，最后才开始采样窗口位置与尺寸。
@@ -296,7 +331,8 @@ func (r *windowRevealer) Reveal() {
 // 使关闭前能可靠抓取窗口最终位置与状态。
 // startMaximised 为 true 时窗口以 Hidden 方式创建（见 main.go）：导航/运行时就绪只表示页面框架加载完，
 // 还不能保证首屏数据已渲染，因此返回的 windowRevealer 必须由前端在首屏 render() 后通过 NotifyWindowReady
-// 触发显示（超时则自动兜底显示）；普通启动仍由 WindowRuntimeReady 启用窗口跟踪。
+// 触发显示（超时则自动兜底显示，但兜底必须等 WindowRuntimeReady / WebViewNavigationCompleted 标记就绪后
+// 才真正调用 Maximise/Show）；普通启动仍由 WindowRuntimeReady 启用窗口跟踪。
 func attachWindowTracker(win *application.WebviewWindow, tracker *windowTracker, startMaximised bool) *windowRevealer {
 	var revealer *windowRevealer
 	if startMaximised {
@@ -306,6 +342,16 @@ func attachWindowTracker(win *application.WebviewWindow, tracker *windowTracker,
 			tracker.Arm,
 			maximisedRevealFallback,
 		)
+		// 这两个事件只会在窗口真正创建后由 Wails 触发；兜底计时到点但窗口尚未就绪时，
+		// 由它们触发首次显示，避免在平台初始化完成前调用 Maximise/Show 退化成 StartState。
+		for _, eventType := range []events.WindowEventType{
+			events.Common.WindowRuntimeReady,
+			events.Windows.WebViewNavigationCompleted,
+		} {
+			win.RegisterHook(eventType, func(*application.WindowEvent) {
+				revealer.MarkReady()
+			})
+		}
 	} else {
 		win.RegisterHook(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 			tracker.Arm()
