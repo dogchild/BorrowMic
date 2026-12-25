@@ -30,7 +30,7 @@ func TestFileTransferWebAssets(t *testing.T) {
 		`id="version"`,
 		"把手机当作电脑麦克风 · 剪贴板同步 · 文件互传",
 		"关闭设置窗口只会释放界面资源，不会停止功能使用；后台继续驻留托盘。",
-		"传输使用 adb，关闭设置页面不会中断传输。",
+		"关闭设置页面传输在后台继续，不会中断。",
 	} {
 		if !strings.Contains(index, want) {
 			t.Errorf("index.html 缺少 %q", want)
@@ -44,6 +44,13 @@ func TestFileTransferWebAssets(t *testing.T) {
 		"电脑上的同名文件会直接覆盖",
 		"推送后不会自动扫描媒体库",
 		"图片和视频不保证自动出现在相册时间线",
+		"ft-task-hint",
+		"关闭设置窗口后传输在后台继续，重新打开设置页可查看进度与结果",
+		"实际速度受 USB / Wi‑Fi、手机存储与 ADB 实现影响",
+		"完成时会显示 adb 汇报的速度",
+		"传输使用 adb，关闭设置页面不会中断传输。",
+		"文件较多时耗时更长",
+		"建议分批或按目录传输",
 	} {
 		if strings.Contains(index, banned) {
 			t.Errorf("index.html 仍残留 %q", banned)
@@ -83,8 +90,8 @@ func TestFileTransferWebAssets(t *testing.T) {
 		"function setPushRemoteDir(",
 		"function setPullLocalDir(",
 		"文件互传已关闭。请先到「功能」页开启「文件互传」并保存。",
-		"请先在「连接」页连接手机并等待会话处于“使用中”；不建议一次传输大量文件，建议分批或按目录传输。",
-		"不建议一次传输大量文件：文件较多时耗时更长，也更容易受连接波动影响，建议分批或按目录传输。",
+		"请先在「连接」页连接手机并等待会话处于“使用中”；不建议一次传输大量文件：传输使用 adb，不支持断点续传。",
+		"不建议一次传输大量文件：传输使用 adb，不支持断点续传。",
 	} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js 缺少 %q", want)

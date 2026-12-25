@@ -1208,7 +1208,6 @@ input[type="text"]::placeholder { color: #7f78a0; }
   color: var(--danger-text);
 }
 .ft-task-card .ft-actions { margin-top: 10px; }
-.ft-task-hint { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border); }
 
 /* 手机目录浏览弹窗（与删除确认弹窗共用遮罩层级，位于 toast 之下） */
 .phone-dir-modal {
