@@ -1876,7 +1876,10 @@ function renderTransferControls() {
   } else if (!state.appliedFileTransfer) {
     banner = "配置已保存，但文件互传尚未在后台生效；请到「功能」页重新保存，或稍候重试。";
   } else if (!sessionRunning()) {
-    banner = "请先在「连接」页连接手机并等待会话处于“使用中”，再开始传输文件。";
+    banner = "请先在「连接」页连接手机并等待会话处于“使用中”；不建议一次传输大量文件，建议分批或按目录传输。";
+    tone = "info";
+  } else {
+    banner = "不建议一次传输大量文件：文件较多时耗时更长，也更容易受连接波动影响，建议分批或按目录传输。";
     tone = "info";
   }
   els.ftBanner.textContent = banner;

@@ -24,6 +24,7 @@ func TestFileTransferWebAssets(t *testing.T) {
 		`id="ft-pull-count"`,
 		"电脑上已有同名文件时会自动重命名",
 		"同名文件会直接覆盖",
+		"同名文件会直接覆盖且无法撤销。",
 		"目录可展开查看全部内容",
 		`<h1>借麦 <span class="titlebar-en">BorrowMic</span></h1>`,
 		`id="version"`,
@@ -41,6 +42,8 @@ func TestFileTransferWebAssets(t *testing.T) {
 		"关闭设置窗口会结束设置程序",
 		"传输按需启动 scrcpy",
 		"电脑上的同名文件会直接覆盖",
+		"推送后不会自动扫描媒体库",
+		"图片和视频不保证自动出现在相册时间线",
 	} {
 		if strings.Contains(index, banned) {
 			t.Errorf("index.html 仍残留 %q", banned)
@@ -79,6 +82,9 @@ func TestFileTransferWebAssets(t *testing.T) {
 		"els.ftPushDrop.setAttribute(\"aria-disabled\", dropDisabled ? \"true\" : \"false\");",
 		"function setPushRemoteDir(",
 		"function setPullLocalDir(",
+		"文件互传已关闭。请先到「功能」页开启「文件互传」并保存。",
+		"请先在「连接」页连接手机并等待会话处于“使用中”；不建议一次传输大量文件，建议分批或按目录传输。",
+		"不建议一次传输大量文件：文件较多时耗时更长，也更容易受连接波动影响，建议分批或按目录传输。",
 	} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js 缺少 %q", want)
