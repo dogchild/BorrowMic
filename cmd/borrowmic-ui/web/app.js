@@ -2253,24 +2253,27 @@ function setPhoneDirError(msg) {
 }
 
 async function loadPhoneDir(p) {
-  if (!phoneDir) return;
-  phoneDir.busy = true;
-  phoneDir.error = "";
+  const session = phoneDir;
+  if (!session) return;
+  const seq = (session.loadSeq || 0) + 1;
+  session.loadSeq = seq;
+  session.busy = true;
+  session.error = "";
   renderPhoneDir();
   try {
     const res = await UIService.ListPhoneDir(p);
-    if (!phoneDir) return;
+    if (phoneDir !== session || session.loadSeq !== seq) return;
     const nextPath = (res && res.path) || p;
-    if (nextPath !== phoneDir.path && els.phoneDirList) els.phoneDirList.scrollTop = 0;
-    phoneDir.path = nextPath;
-    phoneDir.parent = (res && res.parent) || "";
-    phoneDir.entries = Array.isArray(res && res.entries) ? res.entries : [];
-    phoneDir.error = "";
+    if (nextPath !== session.path && els.phoneDirList) els.phoneDirList.scrollTop = 0;
+    session.path = nextPath;
+    session.parent = (res && res.parent) || "";
+    session.entries = Array.isArray(res && res.entries) ? res.entries : [];
+    session.error = "";
   } catch (e) {
-    if (!phoneDir) return;
-    phoneDir.error = errText(e);
+    if (phoneDir !== session || session.loadSeq !== seq) return;
+    session.error = errText(e);
   }
-  phoneDir.busy = false;
+  session.busy = false;
   renderPhoneDir();
 }
 
@@ -2294,7 +2297,9 @@ async function openPhoneDir(mode) {
     selected: new Map(),
     busy: true,
     error: "",
+    loadSeq: 0,
   };
+  const session = phoneDir;
   els.phoneDirTitle.textContent = mode === "push" ? "选择手机接收目录" : "选择要拉取的文件或目录";
   els.phoneDirHint.textContent =
     mode === "push"
@@ -2307,20 +2312,20 @@ async function openPhoneDir(mode) {
   document.addEventListener("keydown", onPhoneDirKeydown, true);
   renderPhoneDir();
   await loadPhoneDir(startPath);
-  if (phoneDir && phoneDir.error && startPath !== "/sdcard") {
-    const originalErr = phoneDir.error;
+  if (phoneDir !== session) return;
+  if (session.error && startPath !== "/sdcard") {
+    const originalErr = session.error;
     await loadPhoneDir("/sdcard");
-    if (phoneDir && !phoneDir.error) {
-      phoneDir.error = "原目录不可用（" + originalErr + "），已打开 /sdcard";
+    if (phoneDir !== session) return;
+    if (!session.error) {
+      session.error = "原目录不可用（" + originalErr + "），已打开 /sdcard";
       renderPhoneDir();
     }
   }
-  if (phoneDir) {
-    renderTransferControls();
-    setTimeout(() => {
-      if (phoneDir) els.phoneDirClose.focus();
-    }, 0);
-  }
+  renderTransferControls();
+  setTimeout(() => {
+    if (phoneDir === session) els.phoneDirClose.focus();
+  }, 0);
 }
 
 function closePhoneDir(restoreFocus = true) {

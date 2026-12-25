@@ -460,6 +460,36 @@ func waitPhase(t *testing.T, m *Manager, want string, timeout time.Duration) Sta
 	}
 }
 
+func TestManagerPushSingleFileCreatesRemoteDir(t *testing.T) {
+	remoteFS := t.TempDir()
+	exe := setupFakeADB(t, remoteFS)
+	local := filepath.Join(t.TempDir(), "只有文件.txt")
+	writeTestFile(t, local, []byte("solo"))
+
+	m := NewManager(exe)
+	if err := m.Start(Request{Kind: KindPush, Serial: "SER-1", LocalPaths: []string{local}, RemoteDir: "/sdcard/新建 目录"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := waitPhase(t, m, PhaseSuccess, 10*time.Second); st.BytesTotal != int64(len("solo")) || st.BytesDone != st.BytesTotal {
+		t.Fatalf("state = %+v", st)
+	}
+	calls := readFakeLog(t, fakeLogPath(t))
+	mkdirFound := false
+	for _, c := range calls {
+		if !containsArg(c, "shell") {
+			continue
+		}
+		script := c[len(c)-1]
+		if strings.Contains(script, "mkdir -p ") && strings.Contains(script, shellQuote("/sdcard/新建 目录")) {
+			mkdirFound = true
+			break
+		}
+	}
+	if !mkdirFound {
+		t.Fatalf("仅推送单文件时也应先创建手机目标目录：%v", calls)
+	}
+}
+
 func TestManagerPushSuccessAndArgs(t *testing.T) {
 	remoteFS := t.TempDir()
 	exe := setupFakeADB(t, remoteFS)
@@ -508,7 +538,7 @@ func TestManagerPushSuccessAndArgs(t *testing.T) {
 	if len(mkdirScripts) != 1 {
 		t.Fatalf("mkdir scripts = %v", mkdirScripts)
 	}
-	for _, wantDir := range []string{"/sdcard/推送 目标/本地 目录", "/sdcard/推送 目标/本地 目录/子目录 一", "/sdcard/推送 目标/本地 目录/空目录"} {
+	for _, wantDir := range []string{"/sdcard/推送 目标", "/sdcard/推送 目标/本地 目录", "/sdcard/推送 目标/本地 目录/子目录 一", "/sdcard/推送 目标/本地 目录/空目录"} {
 		if !strings.Contains(mkdirScripts[0], shellQuote(wantDir)) {
 			t.Errorf("mkdir script missing %q: %s", wantDir, mkdirScripts[0])
 		}

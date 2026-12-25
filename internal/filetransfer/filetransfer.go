@@ -690,6 +690,8 @@ func (m *Manager) buildPushPlan(ctx context.Context, req Request) (*transferPlan
 		seenRemoteDir[dir] = true
 		plan.RemoteDirs = append(plan.RemoteDirs, dir)
 	}
+	// 即使只推送单个文件也要确保手机接收目录存在（目录可能已在手机上被删除）。
+	addRemoteDir(req.RemoteDir)
 	for _, root := range req.LocalPaths {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

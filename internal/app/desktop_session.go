@@ -809,7 +809,7 @@ func (m *desktopSessionManager) run(ctx context.Context, _ *config.Config) {
 		}
 	}
 
-	if mic0 || clip0 {
+	if mic0 || clip0 || file0 {
 		m.setSnapshot(uibridge.SessionState{State: sessionConnecting, Message: "正在寻找可用设备…"})
 		startJob("auto", nil)
 	}
