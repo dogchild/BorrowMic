@@ -477,10 +477,78 @@ type PhoneDirEntry struct {
 
 // PhoneDirListing 是手机目录浏览结果；Parent 为空表示已在 /sdcard 根目录。
 type PhoneDirListing struct {
-	Path      string          `json:"path"`
-	Parent    string          `json:"parent"`
-	Entries   []PhoneDirEntry `json:"entries"`
-	Truncated bool            `json:"truncated"`
+	Path    string          `json:"path"`
+	Parent  string          `json:"parent"`
+	Entries []PhoneDirEntry `json:"entries"`
+}
+
+// LocalDirEntry 是推送列表展开本地目录时的一项。
+type LocalDirEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir"`
+	Size  int64  `json:"size"`
+}
+
+// LocalDirListing 是本地目录单层列表，供推送列表按需展开。
+type LocalDirListing struct {
+	Path    string          `json:"path"`
+	Entries []LocalDirEntry `json:"entries"`
+}
+
+// ListLocalDir 只读列出本地目录单层内容，不递归、不跟随符号链接；目录优先、名称不区分大小写排序。
+func (s *Service) ListLocalDir(rawPath string) (*LocalDirListing, error) {
+	dir := strings.TrimSpace(rawPath)
+	if dir == "" || strings.ContainsRune(dir, 0) {
+		return nil, errors.New("电脑目录路径无效")
+	}
+	if !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("电脑目录必须是绝对路径：%s", dir)
+	}
+	dir = filepath.Clean(dir)
+	st, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("读取电脑目录失败：%v", err)
+	}
+	if !st.IsDir() {
+		return nil, fmt.Errorf("电脑路径不是目录：%s", dir)
+	}
+	rawEntries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("读取电脑目录失败：%v", err)
+	}
+	dirs := make([]LocalDirEntry, 0, len(rawEntries))
+	files := make([]LocalDirEntry, 0, len(rawEntries))
+	for _, e := range rawEntries {
+		var size int64
+		if info, infoErr := e.Info(); infoErr == nil {
+			size = info.Size()
+		}
+		entry := LocalDirEntry{
+			Name:  e.Name(),
+			Path:  filepath.Join(dir, e.Name()),
+			IsDir: e.IsDir(),
+			Size:  size,
+		}
+		if entry.IsDir {
+			dirs = append(dirs, entry)
+		} else {
+			files = append(files, entry)
+		}
+	}
+	less := func(list []LocalDirEntry) {
+		sort.SliceStable(list, func(i, j int) bool {
+			li, lj := strings.ToLower(list[i].Name), strings.ToLower(list[j].Name)
+			if li == lj {
+				return list[i].Name < list[j].Name
+			}
+			return li < lj
+		})
+	}
+	less(dirs)
+	less(files)
+	entries := append(dirs, files...)
+	return &LocalDirListing{Path: dir, Entries: entries}, nil
 }
 
 // GetTransferState 读取后台当前/最近一次文件传输任务状态；后台已断开时返回 failed 状态以便前端停止假进度。
@@ -564,13 +632,12 @@ func restrictedAndroidDir(p string) bool {
 }
 
 // parseLsOutput 解析 `ls -1p` 输出；末尾带 / 的是目录，跳过 . 与 ..，并屏蔽 Android/data、Android/obb。
-func parseLsOutput(raw, current string) ([]PhoneDirEntry, bool) {
-	const maxEntries = 2000
+// 不截断结果，保留名称中的空格与中文，仅去掉行尾 \r。
+func parseLsOutput(raw, current string) []PhoneDirEntry {
 	dirs := make([]PhoneDirEntry, 0, 32)
 	files := make([]PhoneDirEntry, 0, 32)
-	truncated := false
 	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		line = strings.TrimSuffix(line, "\r")
 		if line == "" || line == "." || line == ".." {
 			continue
 		}
@@ -599,17 +666,16 @@ func parseLsOutput(raw, current string) ([]PhoneDirEntry, bool) {
 	}
 	less := func(list []PhoneDirEntry) {
 		sort.SliceStable(list, func(i, j int) bool {
-			return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+			li, lj := strings.ToLower(list[i].Name), strings.ToLower(list[j].Name)
+			if li == lj {
+				return list[i].Name < list[j].Name
+			}
+			return li < lj
 		})
 	}
 	less(dirs)
 	less(files)
-	entries := append(dirs, files...)
-	if len(entries) > maxEntries {
-		entries = entries[:maxEntries]
-		truncated = true
-	}
-	return entries, truncated
+	return append(dirs, files...)
 }
 
 // ListPhoneDir 列出当前活动手机会话上的目录（只读、有界超时）；不修改设备文件，也不自行拉起 ADB server。
@@ -651,7 +717,7 @@ func (s *Service) ListPhoneDir(rawPath string) (*PhoneDirListing, error) {
 		}
 		return nil, fmt.Errorf("无法读取手机目录：%s", msg)
 	}
-	entries, truncated := parseLsOutput(out, norm)
+	entries := parseLsOutput(out, norm)
 	parent := ""
 	if norm != "/sdcard" {
 		parent = path.Dir(norm)
@@ -659,7 +725,7 @@ func (s *Service) ListPhoneDir(rawPath string) (*PhoneDirListing, error) {
 			parent = "/sdcard"
 		}
 	}
-	return &PhoneDirListing{Path: norm, Parent: parent, Entries: entries, Truncated: truncated}, nil
+	return &PhoneDirListing{Path: norm, Parent: parent, Entries: entries}, nil
 }
 
 // SetStartInTray 设置下次启动 BorrowMic.exe 时是否直接驻留托盘、不显示设置界面。

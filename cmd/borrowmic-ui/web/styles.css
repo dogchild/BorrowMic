@@ -956,18 +956,18 @@ input[type="text"]::placeholder { color: #7f78a0; }
 .ft-drop-title { font-size: 13.5px; font-weight: 650; color: var(--text); }
 .ft-drop-sub { font-size: 12.5px; color: var(--text-2); }
 .ft-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.ft-list-count { margin-top: 8px; color: var(--text-3); font-size: 12px; }
+.ft-list-count + .ft-path-list { margin-top: 5px; }
 .ft-path-list {
   margin-top: 8px;
-  max-height: 132px;
+  max-height: 260px;
   overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: rgba(10, 7, 28, 0.22);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
+.ft-vspacer { width: 100%; pointer-events: none; }
 .ft-path-list::-webkit-scrollbar,
 .phone-dir-list::-webkit-scrollbar { width: 9px; }
 .ft-path-list::-webkit-scrollbar-thumb,
@@ -986,6 +986,58 @@ input[type="text"]::placeholder { color: #7f78a0; }
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.035);
 }
+.ft-path-row { padding-top: 0; padding-bottom: 0; }
+.ft-path-row.child { background: transparent; }
+.ft-path-row.child:hover { background: rgba(255, 255, 255, 0.045); }
+.ft-tree-main,
+.ft-tree-file {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.ft-tree-main {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ft-tree-main:hover .ft-path-text { color: var(--text); }
+.ft-tree-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.ft-tree-arrow {
+  flex: 0 0 auto;
+  width: 14px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+}
+.ft-tree-arrow-spacer { visibility: hidden; }
+.ft-tree-icon { flex: 0 0 auto; width: 16px; text-align: center; font-size: 12px; line-height: 1; }
+.ft-tree-count { flex: 0 0 auto; padding-right: 4px; color: var(--text-3); font-size: 11.5px; white-space: nowrap; }
+.ft-tree-retry {
+  appearance: none;
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ft-tree-retry:hover { color: var(--text); background: rgba(255, 255, 255, 0.09); }
+.ft-tree-retry:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ft-path-status .ft-path-text { font-family: inherit; color: var(--text-3); }
+.ft-path-status.error .ft-path-text { color: var(--danger-text); }
 .ft-path-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -1191,22 +1243,20 @@ input[type="text"]::placeholder { color: #7f78a0; }
   border: 1px solid var(--border);
   border-radius: 11px;
   background: rgba(10, 7, 28, 0.22);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
-.phone-dir-row { display: flex; align-items: center; gap: 4px; border-radius: 8px; }
+.phone-dir-row { display: flex; align-items: center; gap: 4px; height: 34px; border-radius: 8px; }
 .phone-dir-row:hover { background: rgba(255, 255, 255, 0.045); }
-.phone-dir-check { flex: 0 0 auto; display: flex; align-items: center; padding: 6px 4px 6px 8px; cursor: pointer; }
+.phone-dir-check { flex: 0 0 auto; display: flex; align-items: center; height: 100%; padding: 0 4px 0 8px; cursor: pointer; }
 .phone-dir-check input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent-1); cursor: pointer; }
 .phone-dir-entry {
   appearance: none;
   flex: 1 1 auto;
   min-width: 0;
+  height: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px;
+  padding: 0 8px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -1220,8 +1270,7 @@ input[type="text"]::placeholder { color: #7f78a0; }
 .phone-dir-entry:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 .phone-dir-icon { flex: 0 0 auto; width: 18px; text-align: center; }
 .phone-dir-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.phone-dir-empty, .phone-dir-note { padding: 11px 10px; color: var(--text-2); font-size: 12.5px; }
-.phone-dir-note { color: var(--text-3); border-bottom: 1px solid var(--border); margin-bottom: 3px; padding: 6px 9px 9px; }
+.phone-dir-empty { padding: 11px 10px; color: var(--text-2); font-size: 12.5px; }
 .phone-dir-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 #phone-dir-error { margin-top: 8px; }
 

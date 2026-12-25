@@ -69,6 +69,7 @@ const els = {
   ftPushPickFiles: $("ft-push-pick-files"),
   ftPushPickFolder: $("ft-push-pick-folder"),
   ftPushClear: $("ft-push-clear"),
+  ftPushCount: $("ft-push-count"),
   ftPushList: $("ft-push-list"),
   ftQuickButtons: Array.from(document.querySelectorAll(".ft-quick")),
   ftPushBrowse: $("ft-push-browse"),
@@ -76,6 +77,7 @@ const els = {
   ftPushStart: $("ft-push-start"),
   ftPullPickPhone: $("ft-pull-pick-phone"),
   ftPullClear: $("ft-pull-clear"),
+  ftPullCount: $("ft-pull-count"),
   ftPullList: $("ft-pull-list"),
   ftPullLocalDir: $("ft-pull-local-dir"),
   ftPullPickFolder: $("ft-pull-pick-folder"),
@@ -120,6 +122,9 @@ const LOG_POLL_MS = 1500;
 const TRANSFER_ACTIVE_POLL_MS = 250;
 const TRANSFER_IDLE_POLL_MS = 1500;
 const FT_DEFAULT_REMOTE_DIR = "/sdcard/Download";
+const FT_VROW_H = 28;
+const PHONE_DIR_VROW_H = 34;
+const VIRTUAL_BUFFER_ROWS = 3;
 
 let state = null;
 let pairStatus = { state: "idle", message: "", logs: [] };
@@ -159,8 +164,12 @@ let windowReadySent = false;
 
 // 文件互传页面状态（仅界面选择，真正任务由后台持有；关闭窗口后任务继续，重开通过轮询恢复）。
 let ftPushPaths = [];
+let ftPushKinds = new Map();
+let ftPushTree = newFtTreeState();
 let ftPushRemoteDir = FT_DEFAULT_REMOTE_DIR;
 let ftPullPaths = [];
+let ftPullKinds = new Map();
+let ftPullTree = newFtTreeState();
 let ftPullLocalDir = "";
 let ftLocalDirInitialized = false;
 let ftRequestBusy = false;
@@ -540,6 +549,8 @@ function switchTab(tab) {
     stopLogs();
   }
   if (tab === "filetransfer") {
+    renderPushSelection();
+    renderPullSelection();
     if (state) refreshState(true);
     startTransferTab();
   } else {
@@ -1365,47 +1376,476 @@ function mergePullPaths(base, incoming) {
   return out;
 }
 
-function renderPathList(container, paths, emptyText, onRemove) {
-  container.replaceChildren();
-  if (!paths.length) {
-    const empty = document.createElement("div");
-    empty.className = "ft-path-empty";
-    empty.textContent = emptyText;
-    container.appendChild(empty);
+function newFtTreeState() {
+  return { expanded: new Set(), loading: new Set(), errors: new Map(), cache: new Map() };
+}
+
+function ftKindKey(side, p) {
+  return side === "push" ? String(p).toLowerCase() : String(p);
+}
+
+function ftTreeKey(side, p) {
+  return side === "push" ? String(p).toLowerCase() : String(p);
+}
+
+function ftRoots(side) {
+  return side === "push" ? ftPushPaths : ftPullPaths;
+}
+
+function ftKinds(side) {
+  return side === "push" ? ftPushKinds : ftPullKinds;
+}
+
+function ftTreeState(side) {
+  return side === "push" ? ftPushTree : ftPullTree;
+}
+
+function isWindowsDriveRoot(p) {
+  return /^[A-Za-z]:[\\/]?$/.test(String(p || ""));
+}
+
+function pathParentDir(p) {
+  let s = String(p || "");
+  if (!s) return "";
+  if (/^[A-Za-z]:[\\/]?$/.test(s)) return s.slice(0, 2) + "\\";
+  s = s.replace(/[\\/]+$/, "");
+  if (/^[A-Za-z]:$/.test(s)) return s + "\\";
+  const i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
+  if (i < 0) return "";
+  if (i === 0) return s.slice(0, 1);
+  const parent = s.slice(0, i);
+  if (/^[A-Za-z]:$/.test(parent)) return parent + "\\";
+  return parent || "";
+}
+
+async function resolvePushPathKinds(paths) {
+  const kinds = new Map();
+  const unresolved = [];
+  const pending = new Map();
+  for (const raw of paths || []) {
+    const p = String(raw || "").trim();
+    if (!p) continue;
+    const key = ftKindKey("push", p);
+    if (ftPushKinds.has(key)) {
+      kinds.set(key, ftPushKinds.get(key));
+      continue;
+    }
+    if (isWindowsDriveRoot(p) || /[\\/]$/.test(p)) {
+      kinds.set(key, true);
+      continue;
+    }
+    const parent = pathParentDir(p);
+    if (!parent) {
+      unresolved.push(p);
+      continue;
+    }
+    if (!pending.has(parent)) pending.set(parent, []);
+    pending.get(parent).push(p);
+  }
+  await Promise.all(
+    Array.from(pending.entries()).map(async ([parent, list]) => {
+      let entryMap = null;
+      try {
+        const res = await UIService.ListLocalDir(parent);
+        entryMap = new Map();
+        const entries = res && Array.isArray(res.entries) ? res.entries : [];
+        for (const e of entries) {
+          if (e && typeof e.path === "string") entryMap.set(ftKindKey("push", e.path), !!e.isDir);
+        }
+      } catch (e) {
+        entryMap = null;
+      }
+      if (!entryMap) {
+        unresolved.push(...list);
+        return;
+      }
+      for (const p of list) {
+        const k = ftKindKey("push", p);
+        if (entryMap.has(k)) kinds.set(k, entryMap.get(k));
+        else unresolved.push(p);
+      }
+    })
+  );
+  const direct = unresolved.slice(0, 64);
+  await Promise.all(
+    direct.map(async (p) => {
+      const k = ftKindKey("push", p);
+      if (kinds.has(k)) return;
+      try {
+        await UIService.ListLocalDir(p);
+        kinds.set(k, true);
+      } catch (e) {
+        kinds.set(k, false);
+      }
+    })
+  );
+  for (const p of unresolved.slice(64)) {
+    const k = ftKindKey("push", p);
+    if (!kinds.has(k)) kinds.set(k, false);
+  }
+  return kinds;
+}
+
+// ---------- 固定高度虚拟滚动列表 ----------
+// 只渲染可视窗口及上下缓冲行，1000+ 项时 DOM 仍保持约 20 行；滚动时用上下占位高度维持总滚动范围。
+const virtualListStates = new WeakMap();
+
+function updateVirtualList(container, items, renderRow, opts) {
+  if (!container) return;
+  let st = virtualListStates.get(container);
+  if (!st) {
+    st = { items: [], renderRow: null, opts: {}, lastStart: -1, lastEnd: -1 };
+    virtualListStates.set(container, st);
+    // 滚动时直接按可视范围重绘；范围未变化时 paintVirtualList 会立即返回，开销仅是一次比较。
+    container.addEventListener("scroll", () => paintVirtualList(container, false), { passive: true });
+  }
+  st.items = Array.isArray(items) ? items : [];
+  st.renderRow = renderRow;
+  st.opts = opts || {};
+  st.lastStart = -1;
+  st.lastEnd = -1;
+  paintVirtualList(container, true);
+}
+
+function paintVirtualList(container, force) {
+  const st = virtualListStates.get(container);
+  if (!st) return;
+  const rowH = Number(st.opts.rowHeight) || FT_VROW_H;
+  const total = st.items.length;
+  if (!total) {
+    st.lastStart = -1;
+    st.lastEnd = -1;
+    container.replaceChildren();
+    container.scrollTop = 0;
+    const text = st.opts.emptyText || "";
+    if (text) {
+      const empty = document.createElement("div");
+      empty.className = st.opts.emptyClass || "ft-path-empty";
+      empty.textContent = text;
+      container.appendChild(empty);
+    }
     return;
   }
-  for (const p of paths) {
-    const row = document.createElement("div");
-    row.className = "ft-path-item";
-    const text = document.createElement("span");
-    text.className = "ft-path-text";
-    text.textContent = p;
-    text.title = p;
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "ft-path-remove";
-    remove.setAttribute("aria-label", "移除 " + p);
-    remove.title = "移除";
-    remove.textContent = "×";
-    remove.addEventListener("click", () => onRemove(p));
-    row.append(text, remove);
-    container.appendChild(row);
+  const fallbackH = Number(st.opts.fallbackHeight) || 260;
+  // 空列表或短列表时容器会先按内容收缩，若只读当前 clientHeight 会少渲染可视行；至少按最大高度计算窗口。
+  const viewH = Math.max(container.clientHeight || 0, fallbackH);
+  // 列表缩短（清空、折叠、移除根项）后若旧滚动位置超出新内容高度，先夹回有效范围再计算窗口。
+  const maxScroll = Math.max(0, total * rowH - viewH);
+  if (container.scrollTop > maxScroll) container.scrollTop = maxScroll;
+  const scrollTop = container.scrollTop;
+  const start = Math.max(0, Math.floor(scrollTop / rowH) - VIRTUAL_BUFFER_ROWS);
+  const end = Math.min(total, Math.ceil((scrollTop + viewH) / rowH) + VIRTUAL_BUFFER_ROWS);
+  if (!force && start === st.lastStart && end === st.lastEnd) return;
+  const frag = document.createDocumentFragment();
+  const top = document.createElement("div");
+  top.className = "ft-vspacer";
+  top.style.height = start * rowH + "px";
+  frag.appendChild(top);
+  for (let i = start; i < end; i++) {
+    const row = st.renderRow ? st.renderRow(st.items[i], i) : null;
+    if (!row) continue;
+    row.style.height = rowH + "px";
+    row.style.boxSizing = "border-box";
+    frag.appendChild(row);
+  }
+  const bottom = document.createElement("div");
+  bottom.className = "ft-vspacer";
+  bottom.style.height = (total - end) * rowH + "px";
+  frag.appendChild(bottom);
+  container.replaceChildren(frag);
+  st.lastStart = start;
+  st.lastEnd = end;
+}
+
+// ---------- 推送/拉取选择列表：可展开目录树 + 虚拟滚动 ----------
+
+function resetFtSelection(side) {
+  if (side === "push") {
+    ftPushPaths = [];
+    ftPushKinds = new Map();
+    ftPushTree = newFtTreeState();
+  } else {
+    ftPullPaths = [];
+    ftPullKinds = new Map();
+    ftPullTree = newFtTreeState();
   }
 }
 
+function keyUnderRoot(key, rootKey) {
+  if (key === rootKey) return true;
+  if (!key.startsWith(rootKey)) return false;
+  if (rootKey.endsWith("\\") || rootKey.endsWith("/")) return true;
+  const ch = key.charAt(rootKey.length);
+  return ch === "\\" || ch === "/";
+}
+
+function pruneFtTreeForRoot(side, rootPath) {
+  const tree = ftTreeState(side);
+  const rootKey = ftTreeKey(side, rootPath);
+  for (const set of [tree.expanded, tree.loading]) {
+    for (const key of Array.from(set)) {
+      if (keyUnderRoot(key, rootKey)) set.delete(key);
+    }
+  }
+  for (const map of [tree.errors, tree.cache]) {
+    for (const key of Array.from(map.keys())) {
+      if (keyUnderRoot(key, rootKey)) map.delete(key);
+    }
+  }
+}
+
+function removeFtRoot(side, path) {
+  if (side === "push") {
+    ftPushPaths = ftPushPaths.filter((x) => x !== path);
+    ftPushKinds.delete(ftKindKey(side, path));
+  } else {
+    ftPullPaths = ftPullPaths.filter((x) => x !== path);
+    ftPullKinds.delete(ftKindKey(side, path));
+  }
+  pruneFtTreeForRoot(side, path);
+  renderSelection(side);
+  renderTransferControls();
+}
+
+function flattenSelection(side) {
+  const roots = ftRoots(side);
+  const kinds = ftKinds(side);
+  const tree = ftTreeState(side);
+  const rows = [];
+  for (const root of roots) {
+    const key = ftTreeKey(side, root);
+    const isDir = kinds.get(ftKindKey(side, root)) === true;
+    const entries = tree.cache.get(key);
+    rows.push({
+      type: isDir ? "dir" : "file",
+      isRoot: true,
+      path: root,
+      displayText: root,
+      isDir,
+      depth: 0,
+      expanded: isDir && tree.expanded.has(key),
+      countText: isDir && entries ? entries.length + " 项" : "",
+    });
+    if (isDir && tree.expanded.has(key)) appendExpandedTreeRows(side, tree, root, 1, rows);
+  }
+  return rows;
+}
+
+function appendExpandedTreeRows(side, tree, dirPath, depth, rows) {
+  if (depth > 64) return;
+  const key = ftTreeKey(side, dirPath);
+  if (tree.loading.has(key)) {
+    rows.push({ type: "status", depth, text: "正在读取目录…" });
+    return;
+  }
+  if (tree.errors.has(key)) {
+    rows.push({ type: "error", depth, path: dirPath, text: "读取失败：" + tree.errors.get(key) });
+    return;
+  }
+  const entries = tree.cache.get(key);
+  if (!entries) {
+    rows.push({ type: "status", depth, text: "正在读取目录…" });
+    return;
+  }
+  if (!entries.length) {
+    rows.push({ type: "status", depth, text: "此目录为空" });
+    return;
+  }
+  for (const e of entries) {
+    const eKey = ftTreeKey(side, e.path);
+    const isDir = !!e.isDir;
+    const expanded = isDir && tree.expanded.has(eKey);
+    const cached = isDir ? tree.cache.get(eKey) : null;
+    rows.push({
+      type: isDir ? "dir" : "file",
+      isRoot: false,
+      path: e.path,
+      displayText: e.name,
+      isDir,
+      depth,
+      expanded,
+      countText: isDir && cached ? cached.length + " 项" : "",
+    });
+    if (isDir && expanded) appendExpandedTreeRows(side, tree, e.path, depth + 1, rows);
+  }
+}
+
+function renderSelectionRow(side, row) {
+  const el = document.createElement("div");
+  el.className = "ft-path-item ft-path-row" + (row.isRoot ? " root" : " child");
+  el.style.paddingLeft = 6 + Math.min(row.depth, 12) * 16 + "px";
+  if (row.type === "status") {
+    el.classList.add("ft-path-status");
+    const text = document.createElement("span");
+    text.className = "ft-path-text";
+    text.textContent = row.text;
+    el.appendChild(text);
+    return el;
+  }
+  if (row.type === "error") {
+    el.classList.add("ft-path-status", "error");
+    const text = document.createElement("span");
+    text.className = "ft-path-text";
+    text.textContent = row.text;
+    text.title = row.text;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "ft-tree-retry";
+    retry.textContent = "重试";
+    retry.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      retryFtDir(side, row.path);
+    });
+    el.append(text, retry);
+    return el;
+  }
+  if (row.type === "dir") {
+    const main = document.createElement("button");
+    main.type = "button";
+    main.className = "ft-tree-main";
+    main.title = row.path;
+    main.setAttribute("aria-expanded", row.expanded ? "true" : "false");
+    const arrow = document.createElement("span");
+    arrow.className = "ft-tree-arrow";
+    arrow.setAttribute("aria-hidden", "true");
+    arrow.textContent = row.expanded ? "▾" : "▸";
+    const icon = document.createElement("span");
+    icon.className = "ft-tree-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = "📁";
+    const name = document.createElement("span");
+    name.className = "ft-path-text";
+    name.textContent = row.displayText;
+    main.append(arrow, icon, name);
+    if (row.countText) {
+      const count = document.createElement("span");
+      count.className = "ft-tree-count";
+      count.textContent = row.countText;
+      main.appendChild(count);
+    }
+    main.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleFtDir(side, row.path);
+    });
+    el.appendChild(main);
+  } else {
+    const wrap = document.createElement("span");
+    wrap.className = "ft-tree-file";
+    wrap.title = row.path;
+    const spacer = document.createElement("span");
+    spacer.className = "ft-tree-arrow ft-tree-arrow-spacer";
+    spacer.setAttribute("aria-hidden", "true");
+    const icon = document.createElement("span");
+    icon.className = "ft-tree-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = "📄";
+    const name = document.createElement("span");
+    name.className = "ft-path-text";
+    name.textContent = row.displayText;
+    wrap.append(spacer, icon, name);
+    el.appendChild(wrap);
+  }
+  if (row.isRoot) {
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ft-path-remove";
+    remove.setAttribute("aria-label", "移除 " + row.path);
+    remove.title = "移除";
+    remove.textContent = "×";
+    remove.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      removeFtRoot(side, row.path);
+    });
+    el.appendChild(remove);
+  }
+  return el;
+}
+
+async function loadFtDir(side, dirPath) {
+  const tree = ftTreeState(side);
+  const key = ftTreeKey(side, dirPath);
+  if (tree.loading.has(key) || tree.cache.has(key)) return;
+  tree.loading.add(key);
+  tree.errors.delete(key);
+  renderSelection(side);
+  try {
+    const res = side === "push" ? await UIService.ListLocalDir(dirPath) : await UIService.ListPhoneDir(dirPath);
+    if (ftTreeState(side) !== tree) return;
+    const entries = [];
+    if (res && Array.isArray(res.entries)) {
+      for (const e of res.entries) {
+        if (!e || typeof e.path !== "string" || !e.path) continue;
+        entries.push({ name: String(e.name || ""), path: e.path, isDir: !!e.isDir });
+      }
+    }
+    tree.cache.set(key, entries);
+  } catch (e) {
+    if (ftTreeState(side) !== tree) return;
+    tree.errors.set(key, errText(e));
+  }
+  if (ftTreeState(side) !== tree) return;
+  tree.loading.delete(key);
+  renderSelection(side);
+}
+
+async function toggleFtDir(side, dirPath) {
+  const tree = ftTreeState(side);
+  const key = ftTreeKey(side, dirPath);
+  if (tree.loading.has(key)) return;
+  if (tree.expanded.has(key)) {
+    tree.expanded.delete(key);
+    renderSelection(side);
+    return;
+  }
+  tree.expanded.add(key);
+  if (tree.cache.has(key)) {
+    tree.errors.delete(key);
+    renderSelection(side);
+    return;
+  }
+  await loadFtDir(side, dirPath);
+}
+
+function retryFtDir(side, dirPath) {
+  const tree = ftTreeState(side);
+  const key = ftTreeKey(side, dirPath);
+  if (tree.loading.has(key)) return;
+  tree.errors.delete(key);
+  loadFtDir(side, dirPath);
+}
+
+function renderSelection(side) {
+  if (side === "push") renderPushSelection();
+  else renderPullSelection();
+}
+
+function selectionCount(side) {
+  return ftRoots(side).length;
+}
+
 function renderPushSelection() {
-  renderPathList(els.ftPushList, ftPushPaths, "尚未选择文件或目录", (p) => {
-    ftPushPaths = ftPushPaths.filter((x) => x !== p);
-    renderPushSelection();
-    renderTransferControls();
+  const count = selectionCount("push");
+  els.ftPushCount.textContent = count ? "已选 " + count + " 项" : "";
+  els.ftPushCount.classList.toggle("hidden", !count);
+  const rows = flattenSelection("push");
+  updateVirtualList(els.ftPushList, rows, (row) => renderSelectionRow("push", row), {
+    rowHeight: FT_VROW_H,
+    emptyText: "尚未选择文件或目录",
+    emptyClass: "ft-path-empty",
+    fallbackHeight: 260,
   });
 }
 
 function renderPullSelection() {
-  renderPathList(els.ftPullList, ftPullPaths, "尚未选择手机文件或目录", (p) => {
-    ftPullPaths = ftPullPaths.filter((x) => x !== p);
-    renderPullSelection();
-    renderTransferControls();
+  const count = selectionCount("pull");
+  els.ftPullCount.textContent = count ? "已选 " + count + " 项" : "";
+  els.ftPullCount.classList.toggle("hidden", !count);
+  const rows = flattenSelection("pull");
+  updateVirtualList(els.ftPullList, rows, (row) => renderSelectionRow("pull", row), {
+    rowHeight: FT_VROW_H,
+    emptyText: "尚未选择手机文件或目录",
+    emptyClass: "ft-path-empty",
+    fallbackHeight: 260,
   });
 }
 
@@ -1571,9 +2011,16 @@ async function initFileTransferDefaults() {
   }
 }
 
-function addPushPaths(paths) {
+function addPushPaths(paths, kindsByKey) {
+  if (kindsByKey instanceof Map) {
+    for (const [key, isDir] of kindsByKey.entries()) ftPushKinds.set(key, !!isDir);
+  }
   const before = ftPushPaths.length;
   ftPushPaths = mergePushPaths(ftPushPaths, paths);
+  for (const p of ftPushPaths) {
+    const key = ftKindKey("push", p);
+    if (!ftPushKinds.has(key)) ftPushKinds.set(key, false);
+  }
   renderPushSelection();
   renderTransferControls();
   const added = ftPushPaths.length - before;
@@ -1581,9 +2028,16 @@ function addPushPaths(paths) {
   else if (paths && paths.length) toast("所选项目已在推送列表中");
 }
 
-function addPullPaths(paths) {
+function addPullPaths(paths, kindsByKey) {
+  if (kindsByKey instanceof Map) {
+    for (const [key, isDir] of kindsByKey.entries()) ftPullKinds.set(key, !!isDir);
+  }
   const before = ftPullPaths.length;
   ftPullPaths = mergePullPaths(ftPullPaths, paths);
+  for (const p of ftPullPaths) {
+    const key = ftKindKey("pull", p);
+    if (!ftPullKinds.has(key)) ftPullKinds.set(key, false);
+  }
   renderPullSelection();
   renderTransferControls();
   const added = ftPullPaths.length - before;
@@ -1599,7 +2053,9 @@ function isDialogCancel(e) {
 async function onPickPushFiles() {
   try {
     const res = await UIService.PickLocalFiles();
-    if (Array.isArray(res) && res.length) addPushPaths(res);
+    if (Array.isArray(res) && res.length) {
+      addPushPaths(res, new Map(res.map((p) => [ftKindKey("push", p), false])));
+    }
   } catch (e) {
     if (!isDialogCancel(e)) toast("选择文件失败：" + errText(e), true);
   }
@@ -1608,7 +2064,7 @@ async function onPickPushFiles() {
 async function onPickPushFolder() {
   try {
     const res = await UIService.PickLocalFolder("选择要推送到手机的文件夹");
-    if (res) addPushPaths([res]);
+    if (res) addPushPaths([res], new Map([[ftKindKey("push", res), true]]));
   } catch (e) {
     if (!isDialogCancel(e)) toast("选择文件夹失败：" + errText(e), true);
   }
@@ -1684,7 +2140,7 @@ async function onStartPull() {
   renderTransferControls();
   try {
     await UIService.StartPull(paths, localDir);
-    toast("已开始拉取（电脑上的同名文件将直接覆盖）");
+    toast("已开始拉取（电脑上已有同名文件时会自动重命名）");
     transferState = normalizeTransferState({ phase: "running", kind: "pull", currentPercent: 0, percent: 0 });
     renderTransferTask();
     if (els.ftTaskCard) els.ftTaskCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1730,10 +2186,11 @@ async function loadPhoneDir(p) {
   try {
     const res = await UIService.ListPhoneDir(p);
     if (!phoneDir) return;
-    phoneDir.path = (res && res.path) || p;
+    const nextPath = (res && res.path) || p;
+    if (nextPath !== phoneDir.path && els.phoneDirList) els.phoneDirList.scrollTop = 0;
+    phoneDir.path = nextPath;
     phoneDir.parent = (res && res.parent) || "";
     phoneDir.entries = Array.isArray(res && res.entries) ? res.entries : [];
-    phoneDir.truncated = !!(res && res.truncated);
     phoneDir.error = "";
   } catch (e) {
     if (!phoneDir) return;
@@ -1760,10 +2217,9 @@ async function openPhoneDir(mode) {
     path: startPath,
     parent: "",
     entries: [],
-    selected: new Set(),
+    selected: new Map(),
     busy: true,
     error: "",
-    truncated: false,
   };
   els.phoneDirTitle.textContent = mode === "push" ? "选择手机接收目录" : "选择要拉取的文件或目录";
   els.phoneDirHint.textContent =
@@ -1799,6 +2255,7 @@ function closePhoneDir(restoreFocus = true) {
   els.phoneDirBackdrop.classList.add("hidden");
   if (els.app) els.app.inert = false;
   els.phoneDirList.replaceChildren();
+  els.phoneDirList.scrollTop = 0;
   setPhoneDirError("");
   document.removeEventListener("keydown", onPhoneDirKeydown, true);
   renderTransferControls();
@@ -1836,11 +2293,52 @@ function onPhoneDirKeydown(ev) {
   }
 }
 
-function togglePhoneDirSelection(path, checked) {
+function togglePhoneDirSelection(path, checked, entry) {
   if (!phoneDir) return;
-  if (checked) phoneDir.selected.add(path);
+  if (checked) phoneDir.selected.set(path, entry || { name: String(path).split("/").pop() || String(path), path, isDir: false });
   else phoneDir.selected.delete(path);
   renderPhoneDir();
+}
+
+function renderPhoneDirRow(e, mode) {
+  const row = document.createElement("div");
+  row.className = "phone-dir-row";
+  if (mode === "pull") {
+    const label = document.createElement("label");
+    label.className = "phone-dir-check";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = phoneDir && phoneDir.selected.has(e.path);
+    cb.setAttribute("aria-label", "选择 " + e.name);
+    cb.addEventListener("change", () => togglePhoneDirSelection(e.path, cb.checked, e));
+    label.appendChild(cb);
+    row.appendChild(label);
+  }
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "phone-dir-entry " + (e.isDir ? "dir" : "file");
+  btn.title = e.path;
+  const icon = document.createElement("span");
+  icon.className = "phone-dir-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = e.isDir ? "📁" : "📄";
+  const name = document.createElement("span");
+  name.className = "phone-dir-name";
+  name.textContent = e.name;
+  btn.append(icon, name);
+  if (e.isDir) {
+    btn.addEventListener("click", () => {
+      if (!phoneDir || phoneDir.busy) return;
+      loadPhoneDir(e.path);
+    });
+  } else if (mode === "pull") {
+    btn.addEventListener("click", () => {
+      if (!phoneDir) return;
+      togglePhoneDirSelection(e.path, !phoneDir.selected.has(e.path), e);
+    });
+  }
+  row.appendChild(btn);
+  return row;
 }
 
 function renderPhoneDir() {
@@ -1856,67 +2354,20 @@ function renderPhoneDir() {
   setPhoneDirError(phoneDir.error);
 
   const list = els.phoneDirList;
-  list.replaceChildren();
   let entries = phoneDir.entries || [];
   if (mode === "push") entries = entries.filter((e) => e.isDir);
+  let emptyText = "";
   if (busy && !entries.length) {
-    const loading = document.createElement("div");
-    loading.className = "phone-dir-empty";
-    loading.textContent = "正在读取手机目录…";
-    list.appendChild(loading);
+    emptyText = "正在读取手机目录…";
   } else if (!entries.length && !phoneDir.error) {
-    const empty = document.createElement("div");
-    empty.className = "phone-dir-empty";
-    empty.textContent = mode === "push" ? "没有子文件夹，可点击“选择当前文件夹”" : "此目录为空";
-    list.appendChild(empty);
-  } else {
-    if (phoneDir.truncated) {
-      const note = document.createElement("div");
-      note.className = "phone-dir-note";
-      note.textContent = "目录项目过多，仅显示前 2000 项；可进入子目录或直接选择当前文件夹。";
-      list.appendChild(note);
-    }
-    for (const e of entries) {
-      const row = document.createElement("div");
-      row.className = "phone-dir-row";
-      if (mode === "pull") {
-        const label = document.createElement("label");
-        label.className = "phone-dir-check";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = phoneDir.selected.has(e.path);
-        cb.setAttribute("aria-label", "选择 " + e.name);
-        cb.addEventListener("change", () => togglePhoneDirSelection(e.path, cb.checked));
-        label.appendChild(cb);
-        row.appendChild(label);
-      }
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "phone-dir-entry " + (e.isDir ? "dir" : "file");
-      btn.title = e.path;
-      const icon = document.createElement("span");
-      icon.className = "phone-dir-icon";
-      icon.setAttribute("aria-hidden", "true");
-      icon.textContent = e.isDir ? "📁" : "📄";
-      const name = document.createElement("span");
-      name.className = "phone-dir-name";
-      name.textContent = e.name;
-      btn.append(icon, name);
-      if (e.isDir) {
-        btn.addEventListener("click", () => {
-          if (!phoneDir || phoneDir.busy) return;
-          loadPhoneDir(e.path);
-        });
-      } else if (mode === "pull") {
-        btn.addEventListener("click", () => {
-          if (!phoneDir) return;
-          togglePhoneDirSelection(e.path, !phoneDir.selected.has(e.path));
-        });
-      }
-      row.appendChild(btn);
-      list.appendChild(row);
-    }
+    emptyText = mode === "push" ? "没有子文件夹，可点击“选择当前文件夹”" : "此目录为空";
   }
+  updateVirtualList(list, entries, (e) => renderPhoneDirRow(e, mode), {
+    rowHeight: PHONE_DIR_VROW_H,
+    emptyText,
+    emptyClass: "phone-dir-empty",
+    fallbackHeight: 370,
+  });
 
   if (mode === "push") {
     els.phoneDirConfirm.textContent = "选择当前文件夹";
@@ -1944,16 +2395,21 @@ function onPhoneDirConfirm() {
     toast("推送目录已设为：" + dir);
     return;
   }
-  const picks = Array.from(phoneDir.selected);
+  const picks = [];
+  const kinds = new Map();
+  for (const [p, entry] of phoneDir.selected.entries()) {
+    picks.push(p);
+    kinds.set(p, !!(entry && entry.isDir));
+  }
   closePhoneDir(true);
-  if (picks.length) addPullPaths(picks);
+  if (picks.length) addPullPaths(picks, kinds);
 }
 
 function onPhoneDirCurrent() {
   if (!phoneDir || phoneDir.busy || phoneDir.mode !== "pull") return;
   const dir = phoneDir.path;
   closePhoneDir(true);
-  addPullPaths([dir]);
+  addPullPaths([dir], new Map([[dir, true]]));
 }
 
 Events.On("pair:update", (ev) => {
@@ -2000,7 +2456,7 @@ els.featureSave.addEventListener("click", onSaveFeatures);
 els.ftPushPickFiles.addEventListener("click", onPickPushFiles);
 els.ftPushPickFolder.addEventListener("click", onPickPushFolder);
 els.ftPushClear.addEventListener("click", () => {
-  ftPushPaths = [];
+  resetFtSelection("push");
   renderPushSelection();
   renderTransferControls();
 });
@@ -2028,7 +2484,7 @@ els.ftPushBrowse.addEventListener("click", () => openPhoneDir("push"));
 els.ftPushStart.addEventListener("click", onStartPush);
 els.ftPullPickPhone.addEventListener("click", () => openPhoneDir("pull"));
 els.ftPullClear.addEventListener("click", () => {
-  ftPullPaths = [];
+  resetFtSelection("pull");
   renderPullSelection();
   renderTransferControls();
 });
@@ -2055,13 +2511,20 @@ els.phoneDirBackdrop.addEventListener("click", (ev) => {
   if (shouldCancel) closePhoneDir(true);
 });
 
-Events.On("transfer:files-dropped", (ev) => {
+Events.On("transfer:files-dropped", async (ev) => {
   els.ftPushDrop.classList.remove("drop-active");
   const data = ev && ev.data;
   const files = Array.isArray(data && data.files) ? data.files.filter((f) => typeof f === "string" && f.trim()) : [];
   if (!files.length) return;
   if (activeTab !== "filetransfer" || phoneDir) return;
-  addPushPaths(files);
+  try {
+    const kinds = await resolvePushPathKinds(files);
+    if (activeTab !== "filetransfer" || phoneDir) return;
+    addPushPaths(files, kinds);
+  } catch (e) {
+    if (activeTab !== "filetransfer" || phoneDir) return;
+    addPushPaths(files);
+  }
 });
 els.refreshBtn.addEventListener("click", async () => {
   await refreshState();

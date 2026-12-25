@@ -2,6 +2,7 @@ package settings
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -742,12 +743,9 @@ func TestSaveFeaturesPersistsAndHotApplies(t *testing.T) {
 }
 
 func TestParseLsOutputSortsAndHidesRestrictedDirs(t *testing.T) {
-	raw := "Movies/\r\nDownload/\r\nnotes.txt\r\n.\r\n..\r\nPictures/\r\n"
-	entries, truncated := parseLsOutput(raw, "/sdcard")
-	if truncated {
-		t.Fatal("should not be truncated")
-	}
-	want := []string{"Download/", "Movies/", "Pictures/", "notes.txt"}
+	raw := "Movies/\r\nDownload/\r\nnotes.txt\r\n.\r\n..\r\nPictures/\r\n 前导空格.txt\r\n"
+	entries := parseLsOutput(raw, "/sdcard")
+	want := []string{"Download/", "Movies/", "Pictures/", " 前导空格.txt", "notes.txt"}
 	if len(entries) != len(want) {
 		t.Fatalf("entries=%+v", entries)
 	}
@@ -759,12 +757,91 @@ func TestParseLsOutputSortsAndHidesRestrictedDirs(t *testing.T) {
 			t.Fatalf("entry path=%q", e.Path)
 		}
 	}
-	entries, _ = parseLsOutput("data/\nobb/\nDocuments/\nfoo.txt\n", "/sdcard/Android")
+	entries = parseLsOutput("data/\nobb/\nDocuments/\nfoo.txt\n", "/sdcard/Android")
 	if len(entries) != 2 || entries[0].Name != "Documents" || entries[1].Name != "foo.txt" {
 		t.Fatalf("Android dir entries=%+v", entries)
 	}
 	if !restrictedAndroidDir("/sdcard/Android/data/x") || !restrictedAndroidDir("/sdcard/Android/obb") || restrictedAndroidDir("/sdcard/Android/datax") {
 		t.Fatal("restrictedAndroidDir mismatch")
+	}
+}
+
+func TestParseLsOutputDoesNotTruncateOver2000Entries(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 2500; i++ {
+		fmt.Fprintf(&b, "文件%04d.txt\r\n", i)
+	}
+	entries := parseLsOutput(b.String(), "/sdcard/批量")
+	if len(entries) != 2500 {
+		t.Fatalf("entries=%d, want 2500", len(entries))
+	}
+	if entries[0].Name != "文件0000.txt" || entries[2499].Name != "文件2499.txt" {
+		t.Fatalf("first=%q last=%q", entries[0].Name, entries[2499].Name)
+	}
+}
+
+func TestListLocalDirSortsAndDoesNotRecurse(t *testing.T) {
+	dir := t.TempDir()
+	writeFile := func(rel string, data []byte) string {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	writeFile("b.txt", []byte("bb"))
+	writeFile("A.txt", []byte("a"))
+	writeFile("子目录/嵌套/深层.txt", []byte("deep"))
+	if err := os.MkdirAll(filepath.Join(dir, "a目录"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Options{Root: t.TempDir(), ConfigPath: filepath.Join(t.TempDir(), "config.json")})
+	t.Cleanup(svc.Shutdown)
+	got, err := svc.ListLocalDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != filepath.Clean(dir) {
+		t.Fatalf("path=%q", got.Path)
+	}
+	want := []string{"a目录/", "子目录/", "A.txt", "b.txt"}
+	if len(got.Entries) != len(want) {
+		t.Fatalf("entries=%+v", got.Entries)
+	}
+	for i, w := range want {
+		e := got.Entries[i]
+		name := e.Name
+		if e.IsDir {
+			name += "/"
+		}
+		if name != w {
+			t.Fatalf("entry[%d]=%q want %q", i, name, w)
+		}
+		if e.Path != filepath.Join(dir, e.Name) {
+			t.Fatalf("entry path=%q", e.Path)
+		}
+	}
+	if got.Entries[0].Path != filepath.Join(dir, "a目录") || got.Entries[2].Size != 1 {
+		t.Fatalf("unexpected entries: %+v", got.Entries)
+	}
+	// 不递归：嵌套目录内的文件不应出现在顶层结果中。
+	for _, e := range got.Entries {
+		if e.Name == "深层.txt" {
+			t.Fatal("ListLocalDir must not recurse")
+		}
+	}
+	if _, err := svc.ListLocalDir(filepath.Join(dir, "b.txt")); err == nil {
+		t.Fatal("non-directory should fail")
+	}
+	if _, err := svc.ListLocalDir("relative/path"); err == nil {
+		t.Fatal("relative path should fail")
+	}
+	if _, err := svc.ListLocalDir(filepath.Join(dir, "不存在")); err == nil {
+		t.Fatal("missing directory should fail")
 	}
 }
 

@@ -115,13 +115,24 @@ export function GetTransferState() {
 }
 
 /**
+ * ListLocalDir 列出电脑本地目录的单层内容（只读，供推送列表展开查看全部文件）。
+ * @param {string} path
+ * @returns {$CancellablePromise<settings$0.LocalDirListing | null>}
+ */
+export function ListLocalDir(path) {
+    return $Call.ByID(4119144665, path).then(/** @type {($result: any) => any} */(($result) => {
+        return $$createType6($result);
+    }));
+}
+
+/**
  * ListPhoneDir 列出手机共享存储中的目录与文件（只读）。
  * @param {string} path
  * @returns {$CancellablePromise<settings$0.PhoneDirListing | null>}
  */
 export function ListPhoneDir(path) {
     return $Call.ByID(4216950848, path).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType6($result);
+        return $$createType8($result);
     }));
 }
 
@@ -139,7 +150,7 @@ export function NotifyWindowReady() {
  */
 export function PickLocalFiles() {
     return $Call.ByID(994034048).then(/** @type {($result: any) => any} */(($result) => {
-        return $$createType7($result);
+        return $$createType9($result);
     }));
 }
 
@@ -224,6 +235,8 @@ const $$createType1 = $Create.Nullable($$createType0);
 const $$createType2 = settings$0.State.createFrom;
 const $$createType3 = $Create.Nullable($$createType2);
 const $$createType4 = uibridge$0.TransferState.createFrom;
-const $$createType5 = settings$0.PhoneDirListing.createFrom;
+const $$createType5 = settings$0.LocalDirListing.createFrom;
 const $$createType6 = $Create.Nullable($$createType5);
-const $$createType7 = $Create.Array($Create.Any);
+const $$createType7 = settings$0.PhoneDirListing.createFrom;
+const $$createType8 = $Create.Nullable($$createType7);
+const $$createType9 = $Create.Array($Create.Any);

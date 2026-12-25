@@ -11,6 +11,100 @@ import { Create as $Create } from "/wails/runtime.js";
 import * as uibridge$0 from "../uibridge/models.js";
 
 /**
+ * LocalDirEntry 是推送列表展开本地目录时的一项。
+ */
+export class LocalDirEntry {
+    /**
+     * Creates a new LocalDirEntry instance.
+     * @param {Partial<LocalDirEntry>} [$$source = {}] - The source object to create the LocalDirEntry.
+     */
+    constructor($$source = {}) {
+        if (!("name" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["name"] = "";
+        }
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("isDir" in $$source)) {
+            /**
+             * @member
+             * @type {boolean}
+             */
+            this["isDir"] = false;
+        }
+        if (!("size" in $$source)) {
+            /**
+             * @member
+             * @type {number}
+             */
+            this["size"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LocalDirEntry instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {LocalDirEntry}
+     */
+    static createFrom($$source = {}) {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new LocalDirEntry(/** @type {Partial<LocalDirEntry>} */($$parsedSource));
+    }
+}
+
+/**
+ * LocalDirListing 是本地目录单层列表，供推送列表按需展开。
+ */
+export class LocalDirListing {
+    /**
+     * Creates a new LocalDirListing instance.
+     * @param {Partial<LocalDirListing>} [$$source = {}] - The source object to create the LocalDirListing.
+     */
+    constructor($$source = {}) {
+        if (!("path" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["path"] = "";
+        }
+        if (!("entries" in $$source)) {
+            /**
+             * @member
+             * @type {LocalDirEntry[]}
+             */
+            this["entries"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LocalDirListing instance from a string or object.
+     * @param {any} [$$source = {}]
+     * @returns {LocalDirListing}
+     */
+    static createFrom($$source = {}) {
+        const $$createField1_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("entries" in $$parsedSource) {
+            $$parsedSource["entries"] = $$createField1_0($$parsedSource["entries"]);
+        }
+        return new LocalDirListing(/** @type {Partial<LocalDirListing>} */($$parsedSource));
+    }
+}
+
+/**
  * LogEntry 是设置页日志标签页展示的一行后台日志。
  */
 export class LogEntry {
@@ -117,7 +211,7 @@ export class LogsResult {
      * @returns {LogsResult}
      */
     static createFrom($$source = {}) {
-        const $$createField0_0 = $$createType1;
+        const $$createField0_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("entries" in $$parsedSource) {
             $$parsedSource["entries"] = $$createField0_0($$parsedSource["entries"]);
@@ -164,7 +258,7 @@ export class PairStatus {
      * @returns {PairStatus}
      */
     static createFrom($$source = {}) {
-        const $$createField2_0 = $$createType2;
+        const $$createField2_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("logs" in $$parsedSource) {
             $$parsedSource["logs"] = $$createField2_0($$parsedSource["logs"]);
@@ -248,13 +342,6 @@ export class PhoneDirListing {
              */
             this["entries"] = [];
         }
-        if (!("truncated" in $$source)) {
-            /**
-             * @member
-             * @type {boolean}
-             */
-            this["truncated"] = false;
-        }
 
         Object.assign(this, $$source);
     }
@@ -265,7 +352,7 @@ export class PhoneDirListing {
      * @returns {PhoneDirListing}
      */
     static createFrom($$source = {}) {
-        const $$createField2_0 = $$createType4;
+        const $$createField2_0 = $$createType6;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("entries" in $$parsedSource) {
             $$parsedSource["entries"] = $$createField2_0($$parsedSource["entries"]);
@@ -519,9 +606,9 @@ export class State {
      * @returns {State}
      */
     static createFrom($$source = {}) {
-        const $$createField13_0 = $$createType5;
-        const $$createField14_0 = $$createType7;
-        const $$createField15_0 = $$createType8;
+        const $$createField13_0 = $$createType7;
+        const $$createField14_0 = $$createType9;
+        const $$createField15_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("session" in $$parsedSource) {
             $$parsedSource["session"] = $$createField13_0($$parsedSource["session"]);
@@ -537,12 +624,14 @@ export class State {
 }
 
 // Private type creation functions
-const $$createType0 = LogEntry.createFrom;
+const $$createType0 = LocalDirEntry.createFrom;
 const $$createType1 = $Create.Array($$createType0);
-const $$createType2 = $Create.Array($Create.Any);
-const $$createType3 = PhoneDirEntry.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = uibridge$0.SessionState.createFrom;
-const $$createType6 = SavedDevice.createFrom;
-const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = PairStatus.createFrom;
+const $$createType2 = LogEntry.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = $Create.Array($Create.Any);
+const $$createType5 = PhoneDirEntry.createFrom;
+const $$createType6 = $Create.Array($$createType5);
+const $$createType7 = uibridge$0.SessionState.createFrom;
+const $$createType8 = SavedDevice.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = PairStatus.createFrom;

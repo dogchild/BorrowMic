@@ -109,6 +109,11 @@ func (u *UIService) ListPhoneDir(path string) (*settings.PhoneDirListing, error)
 	return u.svc.ListPhoneDir(path)
 }
 
+// ListLocalDir 列出电脑本地目录的单层内容（只读，供推送列表展开查看全部文件）。
+func (u *UIService) ListLocalDir(path string) (*settings.LocalDirListing, error) {
+	return u.svc.ListLocalDir(path)
+}
+
 // PickLocalFiles 打开系统文件选择框（可多选），选择要推送到手机的文件。
 func (u *UIService) PickLocalFiles() ([]string, error) {
 	if u.dialogApp == nil {

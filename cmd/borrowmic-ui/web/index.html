@@ -200,7 +200,7 @@
                 <h2>推送到手机</h2>
                 <span class="ft-direction">电脑 → 手机</span>
               </div>
-              <p class="hint">选择电脑上的文件或目录（支持拖入），推送到手机共享存储。同名文件会直接覆盖。</p>
+              <p class="hint">选择电脑上的文件或目录（支持拖入），推送到手机共享存储；目录可展开查看全部内容。同名文件会直接覆盖。</p>
             </div>
           </div>
 
@@ -213,7 +213,8 @@
             <button id="ft-push-pick-folder" class="btn ghost small" type="button">选择文件夹…</button>
             <button id="ft-push-clear" class="btn ghost small" type="button">清空列表</button>
           </div>
-          <div id="ft-push-list" class="ft-path-list" aria-live="polite"></div>
+          <div id="ft-push-count" class="ft-list-count hidden" aria-live="polite"></div>
+          <div id="ft-push-list" class="ft-path-list"></div>
 
           <div class="ft-field">
             <div class="ft-field-label">手机接收目录</div>
@@ -239,7 +240,7 @@
                 <h2>从手机拉取</h2>
                 <span class="ft-direction">手机 → 电脑</span>
               </div>
-              <p class="hint">选择手机上的文件或目录，拉取到电脑存放目录；保留手机文件修改时间。</p>
+              <p class="hint">选择手机上的文件或目录，拉取到电脑存放目录；保留手机文件修改时间；目录可展开查看全部内容。</p>
             </div>
           </div>
 
@@ -249,7 +250,8 @@
               <button id="ft-pull-pick-phone" class="btn ghost small" type="button">浏览手机目录…</button>
               <button id="ft-pull-clear" class="btn ghost small" type="button">清空列表</button>
             </div>
-            <div id="ft-pull-list" class="ft-path-list" aria-live="polite"></div>
+            <div id="ft-pull-count" class="ft-list-count hidden" aria-live="polite"></div>
+            <div id="ft-pull-list" class="ft-path-list"></div>
           </div>
 
           <div class="ft-field">
@@ -260,7 +262,7 @@
             </div>
           </div>
 
-          <div class="ft-warning">电脑上的同名文件会直接覆盖且无法撤销。</div>
+          <div class="ft-warning">电脑上已有同名文件时会自动重命名（如“文件名 (1).ext”），不会覆盖原文件。</div>
           <div class="ft-start-row">
             <button id="ft-pull-start" class="btn primary" type="button">开始拉取</button>
           </div>
