@@ -167,10 +167,12 @@ let ftPushPaths = [];
 let ftPushKinds = new Map();
 let ftPushTree = newFtTreeState();
 let ftPushRemoteDir = FT_DEFAULT_REMOTE_DIR;
+let ftPushRemoteDirTouched = false;
 let ftPullPaths = [];
 let ftPullKinds = new Map();
 let ftPullTree = newFtTreeState();
 let ftPullLocalDir = "";
+let ftPullLocalDirTouched = false;
 let ftLocalDirInitialized = false;
 let ftRequestBusy = false;
 let transferState = normalizeTransferState(null);
@@ -341,6 +343,7 @@ async function refreshState(silent = false) {
     try {
       const st = await UIService.GetState();
       state = st;
+      applyTransferDirsFromState(st);
       stateRefreshed = true;
       pairStatus = normalizePair(st.pair);
       if (isActive(pairStatus.state) || pairStatus.state === "need_connect") {
@@ -549,8 +552,7 @@ function switchTab(tab) {
     stopLogs();
   }
   if (tab === "filetransfer") {
-    renderPushSelection();
-    renderPullSelection();
+    renderFileTransfer();
     if (state) refreshState(true);
     startTransferTab();
   } else {
@@ -1318,6 +1320,12 @@ function fileFeatureActive() {
   return !!(state && state.backendAlive && state.fileTransfer && state.appliedFileTransfer);
 }
 
+function requireFileFeatureActive() {
+  if (fileFeatureActive()) return true;
+  toast("文件互传未开启或尚未在后台生效，请先到「功能」页开启并保存", true);
+  return false;
+}
+
 function sessionRunning() {
   return !!(state && state.backendAlive && sessionOf(state).state === "running");
 }
@@ -1595,6 +1603,7 @@ function pruneFtTreeForRoot(side, rootPath) {
 }
 
 function removeFtRoot(side, path) {
+  if (!fileFeatureActive()) return;
   if (side === "push") {
     ftPushPaths = ftPushPaths.filter((x) => x !== path);
     ftPushKinds.delete(ftKindKey(side, path));
@@ -1671,6 +1680,7 @@ function appendExpandedTreeRows(side, tree, dirPath, depth, rows) {
 }
 
 function renderSelectionRow(side, row) {
+  const controlsDisabled = !fileFeatureActive();
   const el = document.createElement("div");
   el.className = "ft-path-item ft-path-row" + (row.isRoot ? " root" : " child");
   el.style.paddingLeft = 6 + Math.min(row.depth, 12) * 16 + "px";
@@ -1692,6 +1702,7 @@ function renderSelectionRow(side, row) {
     retry.type = "button";
     retry.className = "ft-tree-retry";
     retry.textContent = "重试";
+    retry.disabled = controlsDisabled;
     retry.addEventListener("click", (ev) => {
       ev.stopPropagation();
       retryFtDir(side, row.path);
@@ -1704,6 +1715,7 @@ function renderSelectionRow(side, row) {
     main.type = "button";
     main.className = "ft-tree-main";
     main.title = row.path;
+    main.disabled = controlsDisabled;
     main.setAttribute("aria-expanded", row.expanded ? "true" : "false");
     const arrow = document.createElement("span");
     arrow.className = "ft-tree-arrow";
@@ -1752,6 +1764,7 @@ function renderSelectionRow(side, row) {
     remove.setAttribute("aria-label", "移除 " + row.path);
     remove.title = "移除";
     remove.textContent = "×";
+    remove.disabled = controlsDisabled;
     remove.addEventListener("click", (ev) => {
       ev.stopPropagation();
       removeFtRoot(side, row.path);
@@ -1762,6 +1775,7 @@ function renderSelectionRow(side, row) {
 }
 
 async function loadFtDir(side, dirPath) {
+  if (!fileFeatureActive()) return;
   const tree = ftTreeState(side);
   const key = ftTreeKey(side, dirPath);
   if (tree.loading.has(key) || tree.cache.has(key)) return;
@@ -1789,6 +1803,7 @@ async function loadFtDir(side, dirPath) {
 }
 
 async function toggleFtDir(side, dirPath) {
+  if (!fileFeatureActive()) return;
   const tree = ftTreeState(side);
   const key = ftTreeKey(side, dirPath);
   if (tree.loading.has(key)) return;
@@ -1807,6 +1822,7 @@ async function toggleFtDir(side, dirPath) {
 }
 
 function retryFtDir(side, dirPath) {
+  if (!fileFeatureActive()) return;
   const tree = ftTreeState(side);
   const key = ftTreeKey(side, dirPath);
   if (tree.loading.has(key)) return;
@@ -1876,14 +1892,25 @@ function renderTransferControls() {
   els.ftPushRemoteDir.textContent = ftPushRemoteDir || FT_DEFAULT_REMOTE_DIR;
   for (const btn of els.ftQuickButtons) {
     btn.classList.toggle("active", btn.dataset.ftQuick === ftPushRemoteDir);
+    btn.disabled = !canUse;
   }
   els.ftPullLocalDir.textContent = ftPullLocalDir || "尚未选择电脑存放目录";
 
+  const pickDisabled = !canUse || ftRequestBusy;
+  const dropDisabled = pickDisabled;
   els.ftPushBrowse.disabled = !canBrowsePhone || phoneDir !== null;
   els.ftPullPickPhone.disabled = !canBrowsePhone || phoneDir !== null;
-  els.ftPullPickFolder.disabled = ftRequestBusy;
-  els.ftPushPickFiles.disabled = ftRequestBusy;
-  els.ftPushPickFolder.disabled = ftRequestBusy;
+  els.ftPullPickFolder.disabled = pickDisabled;
+  els.ftPushPickFiles.disabled = pickDisabled;
+  els.ftPushPickFolder.disabled = pickDisabled;
+  els.ftPushClear.disabled = !canUse;
+  els.ftPullClear.disabled = !canUse;
+  els.ftPushDrop.classList.toggle("disabled", dropDisabled);
+  els.ftPushDrop.setAttribute("aria-disabled", dropDisabled ? "true" : "false");
+  els.ftPushDrop.tabIndex = dropDisabled ? -1 : 0;
+  els.ftPushDrop.title = !canUse ? "文件互传未开启或后台尚未生效" : "";
+  els.ftPushList.classList.toggle("disabled", !canUse);
+  els.ftPullList.classList.toggle("disabled", !canUse);
 
   els.ftPushStart.disabled = !canUse || !sessionRunning() || !ftPushPaths.length || busy;
   els.ftPullStart.disabled = !canUse || !sessionRunning() || !ftPullPaths.length || !ftPullLocalDir || busy;
@@ -1997,12 +2024,54 @@ function renderFileTransfer() {
   renderTransferTask();
 }
 
+// 从后端配置恢复上次使用的手机接收目录与电脑存放目录；用户已在本页手动改过时不被轮询结果覆盖。
+function applyTransferDirsFromState(st) {
+  if (!st) return;
+  const pushDir = String(st.pushRemoteDir || "").trim();
+  if (!ftPushRemoteDirTouched && pushDir) ftPushRemoteDir = pushDir;
+  const pullDir = String(st.pullLocalDir || "").trim();
+  if (!ftPullLocalDirTouched && pullDir) ftPullLocalDir = pullDir;
+}
+
+async function persistPushRemoteDir(dir) {
+  try {
+    await UIService.SavePushRemoteDir(dir);
+  } catch (e) {
+    toast("记住手机接收目录失败：" + errText(e), true);
+  }
+}
+
+async function persistPullLocalDir(dir) {
+  try {
+    await UIService.SavePullLocalDir(dir);
+  } catch (e) {
+    toast("记住电脑存放目录失败：" + errText(e), true);
+  }
+}
+
+function setPushRemoteDir(dir) {
+  const value = String(dir || "").trim() || FT_DEFAULT_REMOTE_DIR;
+  ftPushRemoteDir = value;
+  ftPushRemoteDirTouched = true;
+  renderTransferControls();
+  void persistPushRemoteDir(value);
+}
+
+function setPullLocalDir(dir) {
+  const value = String(dir || "").trim();
+  if (!value) return;
+  ftPullLocalDir = value;
+  ftPullLocalDirTouched = true;
+  renderTransferControls();
+  void persistPullLocalDir(value);
+}
+
 async function initFileTransferDefaults() {
   if (ftLocalDirInitialized) return;
   ftLocalDirInitialized = true;
   try {
     const dir = await UIService.GetDefaultDownloadDir();
-    if (dir && !ftPullLocalDir) {
+    if (dir && !ftPullLocalDirTouched && !ftPullLocalDir) {
       ftPullLocalDir = String(dir);
       renderTransferControls();
     }
@@ -2012,6 +2081,7 @@ async function initFileTransferDefaults() {
 }
 
 function addPushPaths(paths, kindsByKey) {
+  if (!requireFileFeatureActive()) return;
   if (kindsByKey instanceof Map) {
     for (const [key, isDir] of kindsByKey.entries()) ftPushKinds.set(key, !!isDir);
   }
@@ -2029,6 +2099,7 @@ function addPushPaths(paths, kindsByKey) {
 }
 
 function addPullPaths(paths, kindsByKey) {
+  if (!requireFileFeatureActive()) return;
   if (kindsByKey instanceof Map) {
     for (const [key, isDir] of kindsByKey.entries()) ftPullKinds.set(key, !!isDir);
   }
@@ -2051,9 +2122,10 @@ function isDialogCancel(e) {
 }
 
 async function onPickPushFiles() {
+  if (!requireFileFeatureActive()) return;
   try {
     const res = await UIService.PickLocalFiles();
-    if (Array.isArray(res) && res.length) {
+    if (Array.isArray(res) && res.length && fileFeatureActive()) {
       addPushPaths(res, new Map(res.map((p) => [ftKindKey("push", p), false])));
     }
   } catch (e) {
@@ -2062,21 +2134,20 @@ async function onPickPushFiles() {
 }
 
 async function onPickPushFolder() {
+  if (!requireFileFeatureActive()) return;
   try {
     const res = await UIService.PickLocalFolder("选择要推送到手机的文件夹");
-    if (res) addPushPaths([res], new Map([[ftKindKey("push", res), true]]));
+    if (res && fileFeatureActive()) addPushPaths([res], new Map([[ftKindKey("push", res), true]]));
   } catch (e) {
     if (!isDialogCancel(e)) toast("选择文件夹失败：" + errText(e), true);
   }
 }
 
 async function onPickPullFolder() {
+  if (!requireFileFeatureActive()) return;
   try {
     const res = await UIService.PickLocalFolder("选择电脑存放目录（拉取的文件将保存到这里）");
-    if (res) {
-      ftPullLocalDir = String(res);
-      renderTransferControls();
-    }
+    if (res && fileFeatureActive()) setPullLocalDir(String(res));
   } catch (e) {
     if (!isDialogCancel(e)) toast("选择文件夹失败：" + errText(e), true);
   }
@@ -2387,11 +2458,14 @@ function renderPhoneDir() {
 
 function onPhoneDirConfirm() {
   if (!phoneDir || phoneDir.busy) return;
+  if (!requireFileFeatureActive()) {
+    closePhoneDir(true);
+    return;
+  }
   if (phoneDir.mode === "push") {
     const dir = phoneDir.path;
     closePhoneDir(true);
-    ftPushRemoteDir = dir;
-    renderTransferControls();
+    setPushRemoteDir(dir);
     toast("推送目录已设为：" + dir);
     return;
   }
@@ -2407,6 +2481,10 @@ function onPhoneDirConfirm() {
 
 function onPhoneDirCurrent() {
   if (!phoneDir || phoneDir.busy || phoneDir.mode !== "pull") return;
+  if (!requireFileFeatureActive()) {
+    closePhoneDir(true);
+    return;
+  }
   const dir = phoneDir.path;
   closePhoneDir(true);
   addPullPaths([dir], new Map([[dir, true]]));
@@ -2456,6 +2534,7 @@ els.featureSave.addEventListener("click", onSaveFeatures);
 els.ftPushPickFiles.addEventListener("click", onPickPushFiles);
 els.ftPushPickFolder.addEventListener("click", onPickPushFolder);
 els.ftPushClear.addEventListener("click", () => {
+  if (!fileFeatureActive()) return;
   resetFtSelection("push");
   renderPushSelection();
   renderTransferControls();
@@ -2468,7 +2547,10 @@ els.ftPushDrop.addEventListener("keydown", (ev) => {
   }
 });
 for (const name of ["dragenter", "dragover"]) {
-  els.ftPushDrop.addEventListener(name, () => els.ftPushDrop.classList.add("drop-active"));
+  els.ftPushDrop.addEventListener(name, () => {
+    if (!fileFeatureActive() || ftRequestBusy) return;
+    els.ftPushDrop.classList.add("drop-active");
+  });
 }
 els.ftPushDrop.addEventListener("dragleave", (ev) => {
   if (!ev.relatedTarget || !els.ftPushDrop.contains(ev.relatedTarget)) els.ftPushDrop.classList.remove("drop-active");
@@ -2476,14 +2558,15 @@ els.ftPushDrop.addEventListener("dragleave", (ev) => {
 els.ftPushDrop.addEventListener("drop", () => els.ftPushDrop.classList.remove("drop-active"));
 for (const btn of els.ftQuickButtons) {
   btn.addEventListener("click", () => {
-    ftPushRemoteDir = btn.dataset.ftQuick || FT_DEFAULT_REMOTE_DIR;
-    renderTransferControls();
+    if (!fileFeatureActive()) return;
+    setPushRemoteDir(btn.dataset.ftQuick || FT_DEFAULT_REMOTE_DIR);
   });
 }
 els.ftPushBrowse.addEventListener("click", () => openPhoneDir("push"));
 els.ftPushStart.addEventListener("click", onStartPush);
 els.ftPullPickPhone.addEventListener("click", () => openPhoneDir("pull"));
 els.ftPullClear.addEventListener("click", () => {
+  if (!fileFeatureActive()) return;
   resetFtSelection("pull");
   renderPullSelection();
   renderTransferControls();
@@ -2517,12 +2600,13 @@ Events.On("transfer:files-dropped", async (ev) => {
   const files = Array.isArray(data && data.files) ? data.files.filter((f) => typeof f === "string" && f.trim()) : [];
   if (!files.length) return;
   if (activeTab !== "filetransfer" || phoneDir) return;
+  if (!requireFileFeatureActive()) return;
   try {
     const kinds = await resolvePushPathKinds(files);
-    if (activeTab !== "filetransfer" || phoneDir) return;
+    if (activeTab !== "filetransfer" || phoneDir || !fileFeatureActive()) return;
     addPushPaths(files, kinds);
   } catch (e) {
-    if (activeTab !== "filetransfer" || phoneDir) return;
+    if (activeTab !== "filetransfer" || phoneDir || !fileFeatureActive()) return;
     addPushPaths(files);
   }
 });
@@ -2571,6 +2655,7 @@ async function loadInitialState() {
     const saved = await UIService.GetSavedState();
     if (saved && !stateRefreshed) {
       state = saved;
+      applyTransferDirsFromState(saved);
       pairStatus = normalizePair(saved.pair);
       if (isActive(pairStatus.state) || pairStatus.state === "need_connect") {
         pairPanelOpen = true;

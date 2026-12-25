@@ -89,7 +89,7 @@ func (u *UIService) StartPush(localPaths []string, remoteDir string) error {
 	return u.svc.StartTransfer("push", localPaths, nil, remoteDir, "")
 }
 
-// StartPull 请求后台把手机文件/目录拉取到电脑目录（严格单任务、同名直接覆盖）。
+// StartPull 请求后台把手机文件/目录拉取到电脑目录（严格单任务、本地同名自动重命名不覆盖）。
 func (u *UIService) StartPull(remotePaths []string, localDir string) error {
 	return u.svc.StartTransfer("pull", nil, remotePaths, "", localDir)
 }
@@ -102,6 +102,16 @@ func (u *UIService) CancelTransfer() error {
 // GetDefaultDownloadDir 返回电脑默认下载目录。
 func (u *UIService) GetDefaultDownloadDir() string {
 	return u.svc.GetDefaultDownloadDir()
+}
+
+// SavePushRemoteDir 记忆上次使用的手机接收目录。
+func (u *UIService) SavePushRemoteDir(remoteDir string) error {
+	return u.svc.SavePushRemoteDir(remoteDir)
+}
+
+// SavePullLocalDir 记忆上次选择的电脑存放目录。
+func (u *UIService) SavePullLocalDir(localDir string) error {
+	return u.svc.SavePullLocalDir(localDir)
 }
 
 // ListPhoneDir 列出手机共享存储中的目录与文件（只读）。

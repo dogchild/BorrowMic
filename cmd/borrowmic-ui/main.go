@@ -112,7 +112,7 @@ func main() {
 	winMu.Lock()
 	restore := resolveWindowPlacement(loadSavedWindowPlacement(paths.Config), initialWorkAreas(wailsApp))
 	windowOptions := application.WebviewWindowOptions{
-		Title:            "借麦设置",
+		Title:            "借麦 BorrowMic",
 		Width:            restore.Width,
 		Height:           restore.Height,
 		MinWidth:         minWindowWidth,

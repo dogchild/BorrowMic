@@ -25,13 +25,35 @@ func TestFileTransferWebAssets(t *testing.T) {
 		"电脑上已有同名文件时会自动重命名",
 		"同名文件会直接覆盖",
 		"目录可展开查看全部内容",
+		`<h1>借麦 <span class="titlebar-en">BorrowMic</span></h1>`,
+		`id="version"`,
+		"把手机当作电脑麦克风 · 剪贴板同步 · 文件互传",
+		"关闭设置窗口只会释放界面资源，不会停止功能使用；后台继续驻留托盘。",
+		"传输使用 adb，关闭设置页面不会中断传输。",
 	} {
 		if !strings.Contains(index, want) {
 			t.Errorf("index.html 缺少 %q", want)
 		}
 	}
-	if strings.Contains(index, "电脑上的同名文件会直接覆盖") {
-		t.Error("index.html 仍残留拉取直接覆盖的旧文案")
+	for _, banned := range []string{
+		"借麦设置",
+		"BorrowMic · 把手机当作电脑麦克风",
+		"关闭设置窗口会结束设置程序",
+		"传输按需启动 scrcpy",
+		"电脑上的同名文件会直接覆盖",
+	} {
+		if strings.Contains(index, banned) {
+			t.Errorf("index.html 仍残留 %q", banned)
+		}
+	}
+	tabOrder := []string{`data-tab="connect"`, `data-tab="filetransfer"`, `data-tab="features"`, `data-tab="logs"`}
+	lastPos := -1
+	for _, marker := range tabOrder {
+		pos := strings.Index(index, marker)
+		if pos <= lastPos {
+			t.Errorf("index.html Tab 顺序不正确：%q 应排在连接之后、功能之前", marker)
+		}
+		lastPos = pos
 	}
 
 	app := read("app.js")
@@ -43,12 +65,33 @@ func TestFileTransferWebAssets(t *testing.T) {
 		"UIService.ListLocalDir(",
 		"PHONE_DIR_VROW_H",
 		"电脑上已有同名文件时会自动重命名",
+		"function applyTransferDirsFromState(",
+		"function requireFileFeatureActive(",
+		"UIService.SavePushRemoteDir(",
+		"UIService.SavePullLocalDir(",
+		"els.ftPullPickFolder.disabled = pickDisabled;",
+		"els.ftPushPickFiles.disabled = pickDisabled;",
+		"els.ftPushPickFolder.disabled = pickDisabled;",
+		"els.ftPushClear.disabled = !canUse;",
+		"els.ftPullClear.disabled = !canUse;",
+		"btn.disabled = !canUse;",
+		`els.ftPushDrop.classList.toggle("disabled", dropDisabled);`,
+		"els.ftPushDrop.setAttribute(\"aria-disabled\", dropDisabled ? \"true\" : \"false\");",
+		"function setPushRemoteDir(",
+		"function setPullLocalDir(",
 	} {
 		if !strings.Contains(app, want) {
 			t.Errorf("app.js 缺少 %q", want)
 		}
 	}
-	for _, banned := range []string{"truncated", "仅显示前 2000 项", "电脑上的同名文件会直接覆盖"} {
+	for _, banned := range []string{
+		"truncated",
+		"仅显示前 2000 项",
+		"电脑上的同名文件会直接覆盖",
+		"els.ftPullPickFolder.disabled = ftRequestBusy;",
+		"els.ftPushPickFiles.disabled = ftRequestBusy;",
+		"els.ftPushPickFolder.disabled = ftRequestBusy;",
+	} {
 		if strings.Contains(app, banned) {
 			t.Errorf("app.js 仍包含已移除内容 %q", banned)
 		}
@@ -61,6 +104,9 @@ func TestFileTransferWebAssets(t *testing.T) {
 		".ft-tree-main",
 		".ft-tree-count",
 		"height: 34px;",
+		".titlebar-en",
+		".ft-drop.disabled",
+		".ft-path-list.disabled",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("styles.css 缺少 %q", want)
@@ -68,7 +114,19 @@ func TestFileTransferWebAssets(t *testing.T) {
 	}
 
 	binding := read("bindings", "borrowmic", "cmd", "borrowmic-ui", "uiservice.js")
-	if !strings.Contains(binding, "export function ListLocalDir(path)") {
-		t.Error("UIService 绑定缺少 ListLocalDir")
+	for _, want := range []string{
+		"export function ListLocalDir(path)",
+		"export function SavePushRemoteDir(remoteDir)",
+		"export function SavePullLocalDir(localDir)",
+	} {
+		if !strings.Contains(binding, want) {
+			t.Errorf("UIService 绑定缺少 %q", want)
+		}
+	}
+	models := read("bindings", "borrowmic", "internal", "settings", "models.js")
+	for _, want := range []string{`"pushRemoteDir"`, `"pullLocalDir"`} {
+		if !strings.Contains(models, want) {
+			t.Errorf("settings State 模型缺少 %q", want)
+		}
 	}
 }

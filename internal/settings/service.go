@@ -65,6 +65,8 @@ type State struct {
 	AppliedMicEnabled    bool                  `json:"appliedMicEnabled"`
 	AppliedClipboardSync bool                  `json:"appliedClipboardSync"`
 	AppliedFileTransfer  bool                  `json:"appliedFileTransfer"`
+	PushRemoteDir        string                `json:"pushRemoteDir"`
+	PullLocalDir         string                `json:"pullLocalDir"`
 	LanHint              string                `json:"lanHint"`
 	LanPrefix            string                `json:"lanPrefix"`
 	LanAlias             string                `json:"lanAlias"`
@@ -203,6 +205,12 @@ func (s *Service) baseState(cfg *config.Config) *State {
 		BackendAlive:  alive,
 		Session:       sess,
 		Devices:       []SavedDevice{},
+	}
+	if dir, err := filetransfer.NormalizeRemotePath(cfg.LastPushRemoteDir); err == nil && !restrictedAndroidDir(dir) {
+		st.PushRemoteDir = dir
+	}
+	if dir := strings.TrimSpace(cfg.LastPullLocalDir); dir != "" && !strings.ContainsRune(dir, 0) && filepath.IsAbs(dir) {
+		st.PullLocalDir = filepath.Clean(dir)
 	}
 	if alive {
 		st.AppliedMicEnabled = sess.MicEnabled
@@ -611,9 +619,41 @@ func (s *Service) CancelTransfer() error {
 	return nil
 }
 
-// GetDefaultDownloadDir 返回当前 Windows 用户的下载文件夹（已知文件夹，找不到时回退到 %USERPROFILE%\Downloads）。
+// SavePushRemoteDir 记忆上次使用的手机接收目录（校验为 /sdcard 内的合法路径）。
+func (s *Service) SavePushRemoteDir(rawDir string) error {
+	dir, err := filetransfer.NormalizeRemotePath(rawDir)
+	if err != nil {
+		return err
+	}
+	if restrictedAndroidDir(dir) {
+		return errors.New("系统限制访问 Android/data 与 Android/obb 目录")
+	}
+	return config.Update(s.opts.ConfigPath, func(c *config.Config) error {
+		c.LastPushRemoteDir = dir
+		return nil
+	})
+}
+
+// SavePullLocalDir 记忆用户选择的电脑存放目录（必须是绝对路径，不要求目录此刻已存在）。
+func (s *Service) SavePullLocalDir(rawDir string) error {
+	dir := strings.TrimSpace(rawDir)
+	if dir == "" || strings.ContainsRune(dir, 0) {
+		return errors.New("电脑存放目录路径无效")
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("电脑存放目录必须是绝对路径：%s", dir)
+	}
+	dir = filepath.Clean(dir)
+	return config.Update(s.opts.ConfigPath, func(c *config.Config) error {
+		c.LastPullLocalDir = dir
+		return nil
+	})
+}
+
+// GetDefaultDownloadDir 返回当前 Windows 用户配置的下载文件夹（支持用户重定向到其他磁盘/目录）。
+// 不能传 KF_FLAG_DEFAULT_PATH：那会忽略用户自定义位置，退回 C:\Users\<用户>\Downloads 出厂路径。
 func (s *Service) GetDefaultDownloadDir() string {
-	if dir, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, windows.KF_FLAG_DEFAULT_PATH|windows.KF_FLAG_DONT_VERIFY); err == nil && strings.TrimSpace(dir) != "" {
+	if dir, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, windows.KF_FLAG_DONT_VERIFY); err == nil && strings.TrimSpace(dir) != "" {
 		return strings.TrimSpace(dir)
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {

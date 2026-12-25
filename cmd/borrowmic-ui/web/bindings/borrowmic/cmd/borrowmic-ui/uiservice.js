@@ -176,6 +176,24 @@ export function SaveFeatures(micEnabled, clipboardSync, fileTransfer, startInTra
 }
 
 /**
+ * SavePullLocalDir 记忆上次选择的电脑存放目录。
+ * @param {string} localDir
+ * @returns {$CancellablePromise<void>}
+ */
+export function SavePullLocalDir(localDir) {
+    return $Call.ByID(180106687, localDir);
+}
+
+/**
+ * SavePushRemoteDir 记忆上次使用的手机接收目录。
+ * @param {string} remoteDir
+ * @returns {$CancellablePromise<void>}
+ */
+export function SavePushRemoteDir(remoteDir) {
+    return $Call.ByID(371566723, remoteDir);
+}
+
+/**
  * @param {string} id
  * @returns {$CancellablePromise<void>}
  */
@@ -210,7 +228,7 @@ export function StartPair(pairAddress, code) {
 }
 
 /**
- * StartPull 请求后台把手机文件/目录拉取到电脑目录（严格单任务、同名直接覆盖）。
+ * StartPull 请求后台把手机文件/目录拉取到电脑目录（严格单任务、本地同名自动重命名不覆盖）。
  * @param {string[]} remotePaths
  * @param {string} localDir
  * @returns {$CancellablePromise<void>}

@@ -14,6 +14,39 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.VirtualPair != "Steam" || cfg.LastWirelessAddress != "" || !cfg.ClipboardSync || !cfg.MicEnabled {
 		t.Fatalf("unexpected default: %+v", cfg)
 	}
+	if cfg.LastPushRemoteDir != "" || cfg.LastPullLocalDir != "" {
+		t.Fatalf("transfer dirs should default empty: %+v", cfg)
+	}
+}
+
+func TestTransferDirFieldsRoundTripAndPreserve(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := Save(path, &Config{
+		VirtualPair:       "Steam",
+		LastPushRemoteDir: "/sdcard/Pictures/旅行",
+		LastPullLocalDir:  `D:\下载\手机文件`,
+		PairedDevices:     []PairedDevice{{ID: "S1", Name: "Phone"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := Load(path, nil)
+	if got.LastPushRemoteDir != "/sdcard/Pictures/旅行" || got.LastPullLocalDir != `D:\下载\手机文件` {
+		t.Fatalf("transfer dirs mismatch: %+v", got)
+	}
+	if err := Update(path, func(c *Config) error {
+		c.LastSerial = "serial-new"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got = Load(path, nil)
+	if got.LastSerial != "serial-new" || got.LastPushRemoteDir != "/sdcard/Pictures/旅行" || got.LastPullLocalDir != `D:\下载\手机文件` {
+		t.Fatalf("transfer dirs lost after update: %+v", got)
+	}
+	if len(got.PairedDevices) != 1 || got.PairedDevices[0].ID != "S1" {
+		t.Fatalf("paired devices lost: %+v", got.PairedDevices)
+	}
 }
 
 func TestLoadFillsMissingMicEnabledAsTrue(t *testing.T) {

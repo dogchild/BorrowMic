@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"golang.org/x/sys/windows"
+
 	"borrowmic/internal/adb"
 	"borrowmic/internal/config"
 	"borrowmic/internal/uibridge"
@@ -842,6 +844,70 @@ func TestListLocalDirSortsAndDoesNotRecurse(t *testing.T) {
 	}
 	if _, err := svc.ListLocalDir(filepath.Join(dir, "不存在")); err == nil {
 		t.Fatal("missing directory should fail")
+	}
+}
+
+func TestSaveTransferDirsPersistAndExposeInState(t *testing.T) {
+	svc, cfgPath := newTestService(t)
+	cfg := config.Default()
+	cfg.LastSerial = "keep-me"
+	cfg.PairedDevices = []config.PairedDevice{{ID: "S1", Name: "Phone"}}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	localDir := filepath.Join(t.TempDir(), "我的下载", "手机文件")
+	if err := svc.SavePushRemoteDir("/sdcard/Pictures/旅行/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SavePullLocalDir(localDir + string(os.PathSeparator)); err != nil {
+		t.Fatal(err)
+	}
+	saved := config.Load(cfgPath, nil)
+	if saved.LastPushRemoteDir != "/sdcard/Pictures/旅行" || saved.LastPullLocalDir != filepath.Clean(localDir) {
+		t.Fatalf("saved dirs mismatch: push=%q pull=%q", saved.LastPushRemoteDir, saved.LastPullLocalDir)
+	}
+	if saved.LastSerial != "keep-me" || len(saved.PairedDevices) != 1 || saved.PairedDevices[0].ID != "S1" {
+		t.Fatalf("unrelated config fields lost: %+v", saved)
+	}
+	for name, getState := range map[string]func() (*State, error){
+		"GetSavedState": svc.GetSavedState,
+		"GetState":      svc.GetState,
+	} {
+		st, err := getState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.PushRemoteDir != "/sdcard/Pictures/旅行" || st.PullLocalDir != filepath.Clean(localDir) {
+			t.Fatalf("%s dirs mismatch: push=%q pull=%q", name, st.PushRemoteDir, st.PullLocalDir)
+		}
+	}
+	for _, bad := range []string{"", "/etc", "/sdcard/Android/data", "/sdcard/../etc"} {
+		if err := svc.SavePushRemoteDir(bad); err == nil {
+			t.Fatalf("invalid push remote dir %q should fail", bad)
+		}
+	}
+	for _, bad := range []string{"", "relative/dir", "bad\x00dir"} {
+		if err := svc.SavePullLocalDir(bad); err == nil {
+			t.Fatalf("invalid pull local dir %q should fail", bad)
+		}
+	}
+	saved = config.Load(cfgPath, nil)
+	if saved.LastPushRemoteDir != "/sdcard/Pictures/旅行" || saved.LastPullLocalDir != filepath.Clean(localDir) {
+		t.Fatalf("invalid saves should not overwrite remembered dirs: %+v", saved)
+	}
+}
+
+func TestGetDefaultDownloadDirUsesConfiguredKnownFolder(t *testing.T) {
+	svc := New(Options{Root: t.TempDir()})
+	got := svc.GetDefaultDownloadDir()
+	if got == "" {
+		t.Fatal("GetDefaultDownloadDir should return a path")
+	}
+	want, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, windows.KF_FLAG_DONT_VERIFY)
+	if err == nil && strings.TrimSpace(want) != "" {
+		if got != strings.TrimSpace(want) {
+			t.Fatalf("GetDefaultDownloadDir()=%q, want configured Downloads known folder %q (must not use KF_FLAG_DEFAULT_PATH)", got, strings.TrimSpace(want))
+		}
 	}
 }
 

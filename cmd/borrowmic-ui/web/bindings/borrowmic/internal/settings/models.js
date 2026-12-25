@@ -540,6 +540,20 @@ export class State {
              */
             this["appliedFileTransfer"] = false;
         }
+        if (!("pushRemoteDir" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["pushRemoteDir"] = "";
+        }
+        if (!("pullLocalDir" in $$source)) {
+            /**
+             * @member
+             * @type {string}
+             */
+            this["pullLocalDir"] = "";
+        }
         if (!("lanHint" in $$source)) {
             /**
              * @member
@@ -606,18 +620,18 @@ export class State {
      * @returns {State}
      */
     static createFrom($$source = {}) {
-        const $$createField13_0 = $$createType7;
-        const $$createField14_0 = $$createType9;
-        const $$createField15_0 = $$createType10;
+        const $$createField15_0 = $$createType7;
+        const $$createField16_0 = $$createType9;
+        const $$createField17_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("session" in $$parsedSource) {
-            $$parsedSource["session"] = $$createField13_0($$parsedSource["session"]);
+            $$parsedSource["session"] = $$createField15_0($$parsedSource["session"]);
         }
         if ("devices" in $$parsedSource) {
-            $$parsedSource["devices"] = $$createField14_0($$parsedSource["devices"]);
+            $$parsedSource["devices"] = $$createField16_0($$parsedSource["devices"]);
         }
         if ("pair" in $$parsedSource) {
-            $$parsedSource["pair"] = $$createField15_0($$parsedSource["pair"]);
+            $$parsedSource["pair"] = $$createField17_0($$parsedSource["pair"]);
         }
         return new State(/** @type {Partial<State>} */($$parsedSource));
     }

@@ -48,6 +48,8 @@ type Config struct {
 	MicEnabled          bool             `json:"MicEnabled"`
 	FileTransfer        bool             `json:"FileTransfer"`
 	StartInTray         bool             `json:"StartInTray"`
+	LastPushRemoteDir   string           `json:"LastPushRemoteDir,omitempty"`
+	LastPullLocalDir    string           `json:"LastPullLocalDir,omitempty"`
 	PairedDevices       []PairedDevice   `json:"PairedDevices"`
 	WindowPlacement     *WindowPlacement `json:"WindowPlacement,omitempty"`
 }

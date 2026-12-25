@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>借麦设置</title>
+  <title>借麦 BorrowMic</title>
   <style>html{background:#1a1532}</style>
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -15,10 +15,10 @@
         <img src="./icon.png" alt="" class="titlebar-icon">
         <div class="titlebar-text">
           <div class="titlebar-title-row">
-            <h1>借麦设置</h1>
+            <h1>借麦 <span class="titlebar-en">BorrowMic</span></h1>
             <span id="version" class="version"></span>
           </div>
-          <p>BorrowMic · 把手机当作电脑麦克风</p>
+          <p>把手机当作电脑麦克风 · 剪贴板同步 · 文件互传</p>
         </div>
       </div>
       <div class="titlebar-actions">
@@ -41,8 +41,8 @@
     <div class="app-body">
     <nav class="tabs" role="tablist" aria-label="设置分类">
       <button class="tab active" type="button" role="tab" data-tab="connect" aria-selected="true">连接</button>
-      <button class="tab" type="button" role="tab" data-tab="features" aria-selected="false">功能</button>
       <button class="tab" type="button" role="tab" data-tab="filetransfer" aria-selected="false">文件互传</button>
+      <button class="tab" type="button" role="tab" data-tab="features" aria-selected="false">功能</button>
       <button class="tab" type="button" role="tab" data-tab="logs" aria-selected="false">日志</button>
     </nav>
 
@@ -186,7 +186,7 @@
           <span id="feature-status" class="feature-status" role="status"></span>
         </div>
 
-        <p class="footnote">关闭设置窗口会结束设置程序并释放界面资源；后台继续驻留托盘，双击托盘图标可再次打开设置。进行中的文件传输不会因关闭设置窗口而中断。</p>
+        <p class="footnote">关闭设置窗口只会释放界面资源，不会停止功能使用；后台继续驻留托盘。</p>
       </section>
 
       <!-- 文件互传页：上方推送（电脑→手机），下方拉取（手机→电脑） -->
@@ -288,7 +288,7 @@
           <p class="hint ft-task-hint">关闭设置窗口后传输在后台继续，重新打开设置页可查看进度与结果。实际速度受 USB / Wi‑Fi、手机存储与 ADB 实现影响，完成时会显示 adb 汇报的速度。</p>
         </section>
 
-        <p class="footnote">传输按需启动 scrcpy 目录内的 adb.exe，空闲时后台不保留传输进程；默认不压缩并保留时间戳，已开启 ADB burst 模式。</p>
+        <p class="footnote">传输使用 adb，关闭设置页面不会中断传输。</p>
       </section>
 
       <!-- 日志页：首次切换到本页才加载并开始轮询 -->
