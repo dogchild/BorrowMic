@@ -138,4 +138,6 @@ wails3 generate bindings -b -d cmd/borrowmic-ui/web/bindings ./cmd/borrowmic-ui
 
 `scrcpy\` 目录随仓库提供，分发时请保留其中的原始许可文件。Go 依赖 `golang.org/x/sys` 使用 BSD-3-Clause 许可，设置页使用 [Wails v3](https://github.com/wailsapp/wails)（MIT 许可），版权、许可与专利声明见 [Docs/第三方许可.md](Docs/第三方许可.md)。
 
+感谢 [LINUX DO](https://linux.do) 社区对开源分享与推广的支持。
+
 Copyright 2026 BorrowMic contributors
