@@ -77,7 +77,7 @@ New-Item -ItemType Directory -Path $stageDir | Out-Null
 
 Copy-Item -LiteralPath $exePath -Destination $stageDir
 Copy-Item -LiteralPath $uiExePath -Destination $stageDir
-foreach ($name in @('启动无线ADB配对.cmd', '恢复默认音频设备.cmd', 'README.md', 'LICENSE')) {
+foreach ($name in @('恢复默认音频设备.cmd', 'README.md', 'LICENSE')) {
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $stageDir
 }
 Copy-Item -LiteralPath $scrcpyDir -Destination $stageDir -Recurse
@@ -101,7 +101,6 @@ try {
 foreach ($required in @(
     "$folderName/BorrowMic.exe",
     "$folderName/BorrowMicUI.exe",
-    "$folderName/启动无线ADB配对.cmd",
     "$folderName/恢复默认音频设备.cmd",
     "$folderName/README.md",
     "$folderName/LICENSE",

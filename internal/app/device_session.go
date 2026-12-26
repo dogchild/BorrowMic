@@ -199,7 +199,7 @@ func (m *desktopSessionManager) runDeviceJob(ctx context.Context, job *sessionJo
 			if reconnected == nil {
 				msg := fmt.Sprintf("等待 %d 秒后设备仍未重新连接。", m.opts.ReconnectSec)
 				m.con.Bad(msg)
-				m.con.Plain("  • 无线：确认手机“无线调试”仍开启、手机与电脑在同一 Wi-Fi；端口变化时可双击“启动无线ADB配对.cmd”只填新的连接端口（通常无需重新配对）。")
+				m.con.Plain("  • 无线：确认手机“无线调试”仍开启、手机与电脑在同一 Wi-Fi；端口变化时可在设置页「连接」重新填写连接地址，或运行 .\\BorrowMic.exe -Pair 只填新的连接端口（通常无需重新配对）。")
 				m.con.Plain("  • 有线：确认数据线仍连接，手机已解锁并允许 USB 调试。")
 				return uibridge.SessionState{State: sessionIdle, Message: msg}
 			}

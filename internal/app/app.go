@@ -17,7 +17,7 @@ import (
 	"borrowmic/internal/session"
 )
 
-const Version = "2.2.1"
+const Version = "2.2.2"
 
 // saveRuntimeFunc 持久化运行时连接信息：Last* 字段与无线设备存档（USB 不入档）。
 type saveRuntimeFunc func(c *config.Config, dev *adb.Device, info adb.DeviceInfo) error
@@ -381,7 +381,7 @@ func runMain(ctx context.Context, opts *cli.Options, paths Paths, cfg *config.Co
 				continue
 			}
 			con.Bad(fmt.Sprintf("等待 %d 秒后设备仍未重新连接。", opts.ReconnectSec))
-			con.Plain("  • 无线：确认手机“无线调试”仍开启、手机与电脑在同一 Wi-Fi；端口变化时可双击“启动无线ADB配对.cmd”只填新的连接端口（通常无需重新配对）。")
+			con.Plain("  • 无线：确认手机“无线调试”仍开启、手机与电脑在同一 Wi-Fi；端口变化时可在设置页「连接」重新填写连接地址，或运行 .\\BorrowMic.exe -Pair 只填新的连接端口（通常无需重新配对）。")
 			con.Plain("  • 有线：确认数据线仍连接，手机已解锁并允许 USB 调试。")
 			con.Plain("  • 不需要自动重连可加参数 -ReconnectSec 0。")
 			code = 2

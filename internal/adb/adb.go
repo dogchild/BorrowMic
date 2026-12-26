@@ -612,7 +612,7 @@ func ResolveDevice(ctx context.Context, adbPath, mode, requestedSerial, address 
 	return nil, fmt.Errorf(`未发现可用的 ADB 设备（已等待 %d 秒）。
 请检查：
   • 有线：数据线连接手机 → 手机弹窗“允许 USB 调试吗？”勾“始终允许”并点确定；USB 用途选“传输文件”。
-  • 无线：手机开启 开发者选项 → 无线调试；首次先双击“启动无线ADB配对.cmd”（或运行 .\BorrowMic.exe -Pair）完成配对。
+  • 无线：手机开启 开发者选项 → 无线调试；首次先在设置页「连接」点击「配对新手机」（或运行 .\BorrowMic.exe -Pair）完成配对。
   • 查看当前设备：.\scrcpy\adb.exe devices -l（手动调用前需设置 ANDROID_ADB_SERVER_PORT=15037）
   • 指定设备：.\BorrowMic.exe -Serial <序列号>`, waitSec)
 }
