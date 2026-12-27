@@ -17,7 +17,7 @@ BorrowMic（借麦）是一个运行在 Windows 上的本地工具，可以把�
 - 手机 ↔ 电脑双向剪贴板同步（纯文本，仅在手机亮屏并解锁时可用）；默认随借麦启动，可在设置页「功能」关闭。
 - 电脑端发起的文件互传（默认关闭）：推送电脑文件/目录到手机、拉取手机文件/目录到电脑。
 - 使用目录内便携版 scrcpy 采集音频，电脑端自带 `adb.exe`，不依赖系统全局 ADB。
-- 复用本机已有虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`；两者都不存在时会提示安装 VB-CABLE。
+- 复用本机已有虚拟声卡：优先 `Steam Streaming Microphone`，其次 `VB-CABLE`（无需禁用 `CABLE In 16ch`）；两者都不存在时会提示安装 VB-CABLE。
 - 常驻系统托盘并提供图形设置页。
 
 ## 怎么用
