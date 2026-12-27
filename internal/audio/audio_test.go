@@ -97,6 +97,49 @@ func TestMatchPattern(t *testing.T) {
 	}
 }
 
+func TestEndpointName(t *testing.T) {
+	const cable = "VB-Audio Virtual Cable"
+	const steam = "Steam Streaming Microphone"
+	for _, tc := range []struct {
+		name, friendly, iface, desc, want string
+	}{
+		{"preserve friendly name", "My mic", cable, "CABLE Output", "My mic"},
+		{"generic friendly name", cable, cable, "CABLE Output", "CABLE Output (VB-Audio Virtual Cable)"},
+		{"trim and fold case", " ", " vb-audio virtual cable ", " CABLE Input ", "CABLE Input (vb-audio virtual cable)"},
+		{"steam interface", "", steam, "麦克风", steam},
+		{"unrelated interface", "", "Realtek Audio", "CABLE Input", "Realtek Audio"},
+		{"description only", "", "", "Speakers", "Speakers"},
+		{"no description", "", cable, "", cable},
+		{"duplicate description", "", cable, cable, cable},
+		{"no properties", "", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := endpointName(tc.friendly, tc.iface, tc.desc); got != tc.want {
+				t.Errorf("endpointName() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVBCableSharedInterface(t *testing.T) {
+	// 三个端点都没有 FriendlyName，且接口名完全相同。
+	vb := PairDefs[1]
+	for _, tc := range []struct {
+		desc            string
+		render, capture bool
+	}{
+		{"CABLE Input", true, false},
+		{"CABLE Output", false, true},
+		{"CABLE In 16ch", false, false},
+		{"", false, false},
+	} {
+		name := endpointName("", "VB-Audio Virtual Cable", tc.desc)
+		if MatchPattern(vb.RenderPattern, name) != tc.render || MatchPattern(vb.CapturePattern, name) != tc.capture {
+			t.Errorf("unexpected VB-CABLE match for desc=%q, name=%q", tc.desc, name)
+		}
+	}
+}
+
 func TestVirtualPairDefinitionsAndSelection(t *testing.T) {
 	if len(PairDefs) != 2 {
 		t.Fatalf("expected only Steam and VB-CABLE, got %+v", PairDefs)

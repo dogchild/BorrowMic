@@ -17,10 +17,27 @@ import (
 )
 
 const (
-	propsNameFriendly  = "{a45c254e-df1c-4efd-8020-67d146a850e0},14"
-	propsNameFallback1 = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6"
-	propsNameFallback2 = "{a45c254e-df1c-4efd-8020-67d146a850e0},2"
+	propsNameFriendly = "{a45c254e-df1c-4efd-8020-67d146a850e0},14"
+	propsInterface    = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6"
+	propsDeviceDesc   = "{a45c254e-df1c-4efd-8020-67d146a850e0},2"
 )
+
+// 部分 Windows 版本不在注册表中保存合成后的 FriendlyName。VB-CABLE 各端点
+// 共用同一个接口名，只有 DeviceDesc 能区分 Input、Output 和 In 16ch。
+func endpointName(friendly, iface, desc string) string {
+	name := strings.TrimSpace(friendly)
+	if name == "" {
+		name = strings.TrimSpace(iface)
+	}
+	desc = strings.TrimSpace(desc)
+	if name == "" {
+		return desc
+	}
+	if strings.EqualFold(name, "VB-Audio Virtual Cable") && desc != "" && !strings.EqualFold(name, desc) {
+		return desc + " (" + name + ")"
+	}
+	return name
+}
 
 func GetAudioEndpoints(flow string) []Endpoint {
 	var prefix, sub string
@@ -60,13 +77,14 @@ func GetAudioEndpoints(flow string) []Endpoint {
 		if err != nil {
 			continue
 		}
-		name := ""
-		for _, valueName := range []string{propsNameFriendly, propsNameFallback1, propsNameFallback2} {
-			if v, _, err := pk.GetStringValue(valueName); err == nil && v != "" {
-				name = v
-				break
+		read := func(key string) string {
+			v, _, err := pk.GetStringValue(key)
+			if err != nil {
+				return "" // 属性缺失或不是字符串时，允许回退到其他名称。
 			}
+			return v
 		}
+		name := endpointName(read(propsNameFriendly), read(propsInterface), read(propsDeviceDesc))
 		pk.Close()
 		if name == "" {
 			continue
